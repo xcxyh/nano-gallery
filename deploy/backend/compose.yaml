@@ -1,0 +1,99 @@
+name: nano-gallery-backend
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      POSTGRES_DB: gallery
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    command: [postgres, -c, shared_buffers=32MB, -c, max_connections=60]
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U postgres -d gallery']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  auth:
+    image: supabase/gotrue:v2.197.0
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      db: {condition: service_healthy}
+    ports: ['127.0.0.1:3031:9999']
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: https://nano-gallery.vnipanda.xyz/backend/auth/v1
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${AUTH_DB_PASSWORD}@db:5432/gallery
+      GOTRUE_SITE_URL: https://nano-gallery.vnipanda.xyz
+      GOTRUE_URI_ALLOW_LIST: https://nano-gallery.vnipanda.xyz/**
+      GOTRUE_DISABLE_SIGNUP: 'false'
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_JWT_ISSUER: https://nano-gallery.vnipanda.xyz/backend/auth/v1
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true'
+      GOTRUE_MAILER_AUTOCONFIRM: 'true'
+      GOTRUE_EXTERNAL_PHONE_ENABLED: 'false'
+      GOTRUE_EXTERNAL_GOOGLE_ENABLED: ${GOOGLE_ENABLED:-false}
+      GOTRUE_EXTERNAL_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOTRUE_EXTERNAL_GOOGLE_SECRET: ${GOOGLE_SECRET:-}
+      GOTRUE_EXTERNAL_GOOGLE_REDIRECT_URI: https://nano-gallery.vnipanda.xyz/backend/auth/v1/callback
+      GOTRUE_DB_MAX_POOL_SIZE: 5
+    healthcheck:
+      test: [CMD, wget, -q, --spider, 'http://localhost:9999/health']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+  rest:
+    image: postgrest/postgrest:v14.18
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      db: {condition: service_healthy}
+    ports: ['127.0.0.1:3032:3000']
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${REST_DB_PASSWORD}@db:5432/gallery
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_DB_POOL: 5
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_MAX_ROWS: 1000
+  storage:
+    image: supabase/storage-api:v1.81.0
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      db: {condition: service_healthy}
+      rest: {condition: service_started}
+    ports: ['127.0.0.1:3033:5000']
+    environment:
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      POSTGREST_URL: http://rest:3000
+      AUTH_JWT_SECRET: ${JWT_SECRET}
+      DATABASE_URL: postgres://supabase_storage_admin:${STORAGE_DB_PASSWORD}@db:5432/gallery
+      DATABASE_CONNECTION_TIMEOUT: 10000
+      DB_POOL_MAX: 5
+      STORAGE_PUBLIC_URL: https://nano-gallery.vnipanda.xyz/backend
+      REQUEST_ALLOW_X_FORWARDED_PATH: 'true'
+      FILE_SIZE_LIMIT: 52428800
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      GLOBAL_S3_BUCKET: gallery
+      TENANT_ID: nano-gallery
+      REGION: local
+      ENABLE_IMAGE_TRANSFORMATION: 'false'
+    volumes:
+      - ./data/storage:/var/lib/storage
+    healthcheck:
+      test: [CMD, wget, -q, --spider, 'http://127.0.0.1:5000/status']
+      interval: 10s
+      timeout: 3s
+      retries: 10

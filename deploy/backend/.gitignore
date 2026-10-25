@@ -1,0 +1,10 @@
+.env
+init/roles.private
+data/
+backups/
+migration-export/
+*.private
+*.private.json
+*.log
+__pycache__/
+action-ids.json

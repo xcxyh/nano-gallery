@@ -47,7 +47,7 @@ Explore, create, and share high-quality image generation templates.
 - Node.js 18+
 - npm or yarn
 - A Google Gemini API Key
-- A Supabase Project
+- A self-hosted backend (production) or a Supabase project (development)
 
 ### Installation
 
@@ -74,11 +74,7 @@ Explore, create, and share high-quality image generation templates.
    SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
    ```
 
-   For Google sign-in, also enable the Google provider in Supabase Dashboard and set the callback URL to:
-   ```txt
-   https://lqdgjjjyxrfhlfxktxde.supabase.co/auth/callback
-   ```
-   In production, replace the domain with your deployed site URL.
+   生产数据、认证和图片存储已迁移到阿里云自建后端。部署与验收记录见 [阿里云部署](docs/aliyun-deployment.md)，服务配置见 [自建后端](deploy/backend/README.md)。Google OAuth 回调为 `https://nano-gallery.vnipanda.xyz/backend/auth/v1/callback`；当前需先解决服务器访问 Google 的出站网络问题。
 
 4. **Run the development server**
    ```bash
