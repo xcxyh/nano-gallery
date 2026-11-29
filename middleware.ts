@@ -1,86 +1,51 @@
-import { createServerClient, type CookieOptions } from '@supabase/ssr'
-import { NextResponse, type NextRequest } from 'next/server'
+import { createServerClient } from '@supabase/ssr'
+import { type NextRequest } from 'next/server'
 import createIntlMiddleware from 'next-intl/middleware'
 import { routing } from './i18n/routing'
+import { backendFetch } from './utils/supabase/transport'
 
-// 创建国际化中间件
 const intlMiddleware = createIntlMiddleware(routing)
 
 export async function middleware(request: NextRequest) {
-  // 1. 先处理国际化重定向
-  const intlResponse = intlMiddleware(request)
-
-  let response = intlResponse || NextResponse.next({
-    request: {
-      headers: request.headers,
-    },
-  })
-
+  const response = intlMiddleware(request)
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 
-  // Skip middleware if env vars are missing (during build/init)
-  if (!supabaseUrl || !supabaseAnonKey) {
-    return response
-  }
+  if (!supabaseUrl || !supabaseKey || response.headers.has('location')) return response
+  const sessionCookie = 'sb-' + new URL(supabaseUrl).hostname.split('.')[0] + '-auth-token'
+  if (!request.cookies.has(sessionCookie) && !request.cookies.has(sessionCookie + '.0')) return response
 
-  const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+  let changed = false
+  const supabase = createServerClient(supabaseUrl, supabaseKey, {
+    global: { fetch: backendFetch(supabaseUrl) },
     cookies: {
-      get(name: string) {
-        return request.cookies.get(name)?.value
-      },
-      set(name: string, value: string, options: CookieOptions) {
-        request.cookies.set({
-          name,
-          value,
-          ...options,
-        })
-        response = NextResponse.next({
-          request: {
-            headers: request.headers,
-          },
-        })
-        response.cookies.set({
-          name,
-          value,
-          ...options,
-        })
-      },
-      remove(name: string, options: CookieOptions) {
-        request.cookies.set({
-          name,
-          value: '',
-          ...options,
-        })
-        response = NextResponse.next({
-          request: {
-            headers: request.headers,
-          },
-        })
-        response.cookies.set({
-          name,
-          value: '',
-          ...options,
-        })
+      getAll: () => request.cookies.getAll(),
+      setAll(cookies) {
+        cookies.forEach(({ name, value, options }) => {
+          if (options.maxAge === 0) request.cookies.delete(name);
+          else request.cookies.set(name, value);
+          response.cookies.set(name, value, options);
+        });
+        changed = true;
       },
     },
   })
 
-  // Refresh session if expired - required for Server Components
-  await supabase.auth.getUser()
+  // Only refresh the cookie here. Protected pages and actions verify it against Auth.
+  await supabase.auth.getSession()
 
+  if (changed) {
+    response.headers.set('Cache-Control', 'private, no-store')
+    const overrides = new Set(response.headers.get('x-middleware-override-headers')?.split(',').filter(Boolean))
+    overrides.add('cookie')
+    response.headers.set('x-middleware-override-headers', [...overrides].join(','))
+    response.headers.set('x-middleware-request-cookie', request.cookies.toString())
+  }
   return response
 }
 
 export const config = {
   matcher: [
-    /*
-     * Match all request paths except for the ones starting with:
-     * - _next/static (static files)
-     * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
-     * - public folder
-     */
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!api/|media/|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 }

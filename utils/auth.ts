@@ -51,59 +51,23 @@ export async function ensureUserProfile(
   const role = options.role ?? 'user';
   const credits = options.credits ?? DEFAULT_USER_CREDITS;
 
-  const { data: existingProfile, error: existingProfileError } = await supabaseAdmin
-    .from('profiles')
-    .select('id, name, role, credits')
-    .eq('id', user.id)
-    .single();
+  const readProfile = () => supabaseAdmin.from('profiles')
+    .select('id, name, role, credits').eq('id', user.id).maybeSingle();
+  const { data: existing, error: readError } = await readProfile();
+  if (readError) throw readError;
 
-  if (existingProfile && !existingProfileError) {
-    return {
-      id: existingProfile.id,
-      name: existingProfile.name ?? fallbackName,
-      role: (existingProfile.role as 'user' | 'admin') || role,
-      credits: existingProfile.credits ?? credits
-    };
+  if (existing) {
+    return { ...existing, name: existing.name ?? fallbackName, role: existing.role || role };
   }
 
-  const profilePayload = {
-    id: user.id,
-    name: fallbackName,
-    role,
-    credits
-  };
+  // Another request may create the profile at the same time. Keep its roles and credits.
+  const { error: createError } = await supabaseAdmin.from('profiles')
+    .upsert({ id: user.id, name: fallbackName, role, credits }, { ignoreDuplicates: true });
+  if (createError) throw createError;
 
-  const { data: insertedProfile, error: insertError } = await supabaseAdmin
-    .from('profiles')
-    .insert(profilePayload)
-    .select('id, name, role, credits')
-    .single();
-
-  if (insertedProfile && !insertError) {
-    return {
-      id: insertedProfile.id,
-      name: insertedProfile.name ?? fallbackName,
-      role: (insertedProfile.role as 'user' | 'admin') || role,
-      credits: insertedProfile.credits ?? credits
-    };
-  }
-
-  const { data: upsertedProfile, error: upsertError } = await supabaseAdmin
-    .from('profiles')
-    .upsert(profilePayload)
-    .select('id, name, role, credits')
-    .single();
-
-  if (upsertError || !upsertedProfile) {
-    throw upsertError ?? insertError ?? new Error('Failed to ensure user profile.');
-  }
-
-  return {
-    id: upsertedProfile.id,
-    name: upsertedProfile.name ?? fallbackName,
-    role: (upsertedProfile.role as 'user' | 'admin') || role,
-    credits: upsertedProfile.credits ?? credits
-  };
+  const { data, error } = await readProfile();
+  if (error || !data) throw error ?? new Error('Failed to ensure user profile.');
+  return { ...data, name: data.name ?? fallbackName, role: data.role || role };
 }
 
 export function toAppUser(user: SupabaseUser, profile: ProfileRecord): User {

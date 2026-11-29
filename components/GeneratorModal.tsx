@@ -1,17 +1,22 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { useTranslations } from 'next-intl';
+import Link from 'next/link';
+import { useLocale, useTranslations } from 'next-intl';
 import { X, Sparkles, Save, Download, RefreshCw, AlertCircle, ImagePlus, Trash2, Globe, Lock, UserCircle, Coins } from 'lucide-react';
 import { Template, AspectRatio, ImageSize, User } from '@/types';
 import { generateImageAction } from '@/app/actions';
+import { PERSONAL_IMAGE_MODELS, type ImageProvider, type ImageSource } from '@/utils/image-options';
+import { openAIImageSize } from '@/utils/openai-image-sizes';
+import GalleryImage from '@/components/GalleryImage';
 
 interface GeneratorModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialTemplate?: Template | null;
-  onSaveTemplate: (t: Template) => void;
+  onSaveTemplate: (t: Template) => Promise<void>;
   user: User | null;
+  personalProviders: ImageProvider[];
   setUser: (u: User) => void;
   onLoginRequest: () => void;
 }
@@ -24,6 +29,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
   initialTemplate,
   onSaveTemplate,
   user,
+  personalProviders,
   setUser,
   onLoginRequest
 }) => {
@@ -32,19 +38,20 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
   const tCommon = useTranslations('common');
   const tSave = useTranslations('save');
   const tExit = useTranslations('exitConfirm');
+  const tImageErrors = useTranslations('imageErrors');
+  const tApi = useTranslations('personalApi');
+  const locale = useLocale();
 
   const [prompt, setPrompt] = useState('');
+  const [source, setSource] = useState<ImageSource>('site');
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("1:1");
   const [imageSize, setImageSize] = useState<ImageSize>("1K");
   const [imageCount, setImageCount] = useState<number>(1);
   const [referenceImages, setReferenceImages] = useState<string[]>([]);
   
-  // generatedImage stores Base64 for display, remoteImageUrl stores Supabase URL for DB saving
-  const [generatedImage, setGeneratedImage] = useState<string | null>(null); // Main/First image
-  const [remoteImageUrl, setRemoteImageUrl] = useState<string | null>(null); // Main/First image remote URL
+  const [generatedImage, setGeneratedImage] = useState<string | null>(null);
   
-  const [generatedImages, setGeneratedImages] = useState<string[]>([]); // All generated images (Base64)
-  const [remoteImageUrls, setRemoteImageUrls] = useState<string[]>([]); // All generated images (Remote URLs)
+  const [generatedImages, setGeneratedImages] = useState<string[]>([]);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +59,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   
   const [isSaveMode, setIsSaveMode] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [isPublished, setIsPublished] = useState(true);
   const [mobileView, setMobileView] = useState<'controls' | 'preview'>('controls');
@@ -66,6 +74,9 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
   };
 
   const cost = getCost();
+  const usingSite = source === 'site';
+  const insufficientCredits = usingSite && user?.role === 'user' && user.credits < cost;
+  const missingPersonalKey = source !== 'site' && !personalProviders.includes(source);
 
   useEffect(() => {
     if (isOpen) {
@@ -73,9 +84,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
         setPrompt(initialTemplate.prompt);
         setAspectRatio(initialTemplate.aspectRatio);
         setGeneratedImage(initialTemplate.imageUrl || null);
-        setRemoteImageUrl(initialTemplate.imageUrl || null);
         setGeneratedImages([]);
-        setRemoteImageUrls([]);
         setReferenceImages(
           initialTemplate.referenceImages && initialTemplate.referenceImages.length > 0
             ? initialTemplate.referenceImages
@@ -90,9 +99,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
         setPrompt('');
         setAspectRatio("1:1");
         setGeneratedImage(null);
-        setRemoteImageUrl(null);
         setGeneratedImages([]);
-        setRemoteImageUrls([]);
         setReferenceImages([]);
         setImageCount(1);
         setNewTitle('');
@@ -137,18 +144,13 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
         return;
     }
 
-    if (user.credits < cost && user.role !== 'admin') {
+    if (insufficientCredits) {
         setError(t('insufficientCredits'));
         return;
     }
 
     setIsGenerating(true);
     setError(null);
-    setGeneratedImage(null);
-    setRemoteImageUrl(null);
-    setGeneratedImages([]);
-    setRemoteImageUrls([]);
-
     try {
       // Call Server Action
       const result = await generateImageAction({
@@ -156,26 +158,24 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
         aspectRatio,
         imageSize,
         imageCount,
+        source,
         referenceImages: referenceImages.length > 0 ? referenceImages : undefined
       });
 
-      if (!result.success) {
-        throw new Error(result.error || "Generation failed");
+      if (!result.success || !result.images?.length) {
+        const personalErrors = {
+          invalidKey: tApi('invalidKey'),
+          permission: tApi('permission'),
+          modelUnavailable: tApi('modelUnavailable'),
+        };
+        const code = result.errorCode;
+        const hint = !usingSite && code ? personalErrors[code as keyof typeof personalErrors] : undefined;
+        throw new Error(hint || (code ? tImageErrors(code) : result.error || tImageErrors('generationFailed')));
       }
 
-      if (result.images && result.images.length > 0) {
-        setGeneratedImages(result.images.map(img => img.base64));
-        setRemoteImageUrls(result.images.map(img => img.url));
-        setGeneratedImage(result.images[0].base64);
-        setRemoteImageUrl(result.images[0].url);
-      } else if (result.imageBase64) {
-        setGeneratedImage(result.imageBase64);
-        setRemoteImageUrl(result.imageUrl || result.imageBase64);
-        setGeneratedImages([result.imageBase64]);
-        setRemoteImageUrls([result.imageUrl || result.imageBase64]);
-      } else {
-        throw new Error("No image data received");
-      }
+      const urls = result.images.map(image => image.url);
+      setGeneratedImages(urls);
+      setGeneratedImage(urls[0]);
 
       setIsSaveMode(false);
       
@@ -191,15 +191,15 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
     }
   };
 
-  const handleSave = () => {
-    if (!generatedImage || !newTitle.trim() || !user) return;
+  const handleSave = async () => {
+    if (!generatedImage || !newTitle.trim() || !user || isSaving) return;
     
     const newTemplate: Template = {
       id: Date.now().toString(), // Temp ID, server assigns real one
       title: newTitle,
       prompt,
       aspectRatio,
-      imageUrl: remoteImageUrl || generatedImage, // Prefer remote URL for saving
+      imageUrl: generatedImage,
       referenceImage: referenceImages.length > 0 ? referenceImages[0] : undefined,
       referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
       author: user.name,
@@ -207,8 +207,16 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
       isPublished: isPublished
     };
     
-    onSaveTemplate(newTemplate);
-    onClose();
+    setIsSaving(true);
+    setError(null);
+    try {
+      await onSaveTemplate(newTemplate);
+      onClose();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : tCommon('saveFailed'));
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const downloadImage = async (imgSrc?: string) => {
@@ -220,7 +228,8 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `nano-banana-${Date.now()}.png`;
+      const extension = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/webp' ? 'webp' : 'png';
+      link.download = 'nano-banana-' + Date.now() + '.' + extension;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -231,6 +240,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
   };
 
   const handleCloseRequest = () => {
+    if (isSaving) return;
     const isDirty = (prompt.trim().length > 0 && prompt !== initialTemplate?.prompt) || (generatedImage && !initialTemplate);
     if (isDirty && !showExitConfirm) {
       setShowExitConfirm(true);
@@ -239,17 +249,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
     }
   };
 
-  const isRemixChanged = initialTemplate && (
-    prompt.trim() !== initialTemplate.prompt.trim() ||
-    aspectRatio !== initialTemplate.aspectRatio ||
-    JSON.stringify(referenceImages) !== JSON.stringify(
-      initialTemplate.referenceImages || 
-      (initialTemplate.referenceImage ? [initialTemplate.referenceImage] : [])
-    )
-  );
-
-  const isNewGeneration = initialTemplate ? generatedImage !== initialTemplate.imageUrl : true;
-  const showSaveButton = generatedImage && !isSaveMode && user && (!initialTemplate || (isRemixChanged && isNewGeneration));
+  const showSaveButton = generatedImage && !isSaveMode && user && generatedImage !== initialTemplate?.imageUrl;
 
   // Reset mobile view when generating
   useEffect(() => {
@@ -427,9 +427,13 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
                     onChange={(e) => setImageSize(e.target.value as ImageSize)}
                     className="w-full bg-neutral-900 border border-neutral-800 rounded-lg p-2 text-sm text-white focus:outline-none"
                   >
-                    <option value="1K">{t('standard')} (1K)</option>
-                    <option value="2K">{t('high')} (2K)</option>
-                    <option value="4K">{t('ultra')} (4K)</option>
+                    {(['1K', '2K', '4K'] as const).map((size, index) => (
+                      <option value={size} key={size}>
+                        {source === 'openai'
+                          ? openAIImageSize(size, aspectRatio).replace('x', ' × ')
+                          : t(['standard', 'high', 'ultra'][index]) + ' (' + size + ')'}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -453,7 +457,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
               </div>
             </div>
 
-            {error && (
+            {error && !isSaveMode && (
               <div className="bg-red-900/20 border border-red-900/50 p-4 rounded-xl flex gap-3 text-red-200 text-sm items-start">
                 <AlertCircle size={16} className="mt-0.5 shrink-0" />
                 <p>{error}</p>
@@ -461,8 +465,31 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
             )}
             
             {user && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="image-api-source" className="text-sm font-medium text-neutral-300">{tApi('apiSource')}</label>
+                  <Link href={'/' + locale + '/settings/api'} target="_blank" rel="noreferrer" className="text-xs text-yellow-300 underline-offset-4 hover:underline">{tApi('title')}</Link>
+                </div>
+                <select id="image-api-source" value={source} disabled={isGenerating}
+                  onChange={e => { setSource(e.target.value as ImageSource); setError(null); }}
+                  className="w-full rounded-lg border border-neutral-800 bg-neutral-900 p-2.5 text-sm text-white focus:border-yellow-400 focus:outline-none">
+                  <option value="site">{tApi('site')}</option>
+                  {(Object.keys(PERSONAL_IMAGE_MODELS) as ImageProvider[]).map(provider => {
+                    const configured = personalProviders.includes(provider);
+                    return (
+                      <option key={provider} value={provider} disabled={!configured}>
+                        {tApi(provider) + (configured ? '' : ' · ' + tApi('unconfigured'))}
+                      </option>
+                    );
+                  })}
+                </select>
+                {!usingSite && <p className="text-xs text-neutral-400">{tApi('personalBilling')}</p>}
+              </div>
+            )}
+
+            {user && usingSite && (
                 <div className={`p-4 rounded-xl flex items-center justify-between text-sm ${
-                    (user.credits < cost && user.role !== 'admin') ? 'bg-red-900/10 border border-red-900/30' : 'bg-neutral-900/50 border border-neutral-800'
+                    insufficientCredits ? 'bg-red-900/10 border border-red-900/30' : 'bg-neutral-900/50 border border-neutral-800'
                 }`}>
                     <span className="text-neutral-400">{t('availableCredits')}</span>
                     <div className="flex items-center gap-2">
@@ -485,9 +512,9 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
             ) : (
                 <button
                 onClick={handleGenerate}
-                disabled={isGenerating || !prompt.trim() || (user.credits < cost && user.role !== 'admin')}
+                disabled={isGenerating || !prompt.trim() || insufficientCredits || missingPersonalKey}
                 className={`w-full py-3.5 rounded-xl flex items-center justify-center gap-2 font-semibold text-sm transition-all ${
-                    isGenerating || !prompt.trim() || (user.credits < cost && user.role !== 'admin')
+                    isGenerating || !prompt.trim() || insufficientCredits || missingPersonalKey
                     ? 'bg-neutral-800 text-neutral-500 cursor-not-allowed'
                     : 'bg-white text-black hover:bg-neutral-200 shadow-[0_0_20px_rgba(255,255,255,0.1)] hover:shadow-[0_0_30px_rgba(255,255,255,0.2)]'
                 }`}
@@ -497,7 +524,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
                     <RefreshCw className="animate-spin" size={18} />
                     {t('generating')}
                     </>
-                ) : (user.credits < cost && user.role !== 'admin') ? (
+                ) : insufficientCredits ? (
                     <>
                     <Lock size={18} />
                     {t('insufficientCredits')}
@@ -529,21 +556,22 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
                style={{ backgroundImage: 'radial-gradient(#333 1px, transparent 1px)', backgroundSize: '24px 24px' }}>
           </div>
 
-          {generatedImages.length > 0 ? (
+          {generatedImage ? (
              <div className={`grid gap-4 w-full h-full overflow-y-auto p-4 custom-scrollbar ${
-                generatedImages.length === 1 ? 'place-items-center' : 
+                generatedImages.length <= 1 ? 'place-items-center' :
                 generatedImages.length === 2 ? 'grid-cols-2' : 
                 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
              }`}>
-               {generatedImages.map((img, idx) => (
-                 <div key={idx} className={`relative group shadow-2xl rounded-lg overflow-hidden flex items-center justify-center ${generatedImages.length === 1 ? 'max-h-[60vh] md:max-h-[75vh]' : 'aspect-square'}`}>
-                    <img
+               {(generatedImages.length ? generatedImages : [generatedImage]).map((img, idx) => (
+                 <div key={idx} className={`relative group shadow-2xl rounded-lg overflow-hidden flex items-center justify-center ${generatedImages.length <= 1 ? 'max-h-[60vh] md:max-h-[75vh]' : 'aspect-square'}`}>
+                    <GalleryImage
                       src={img}
+                      width={960} height={960}
+                      sizes={generatedImages.length <= 1 ? '(max-width: 768px) 100vw, 65vw' : '(max-width: 768px) 50vw, 33vw'}
                       alt={`Generated Result ${idx + 1}`}
-                      className={`${generatedImages.length === 1 ? 'max-h-[60vh] md:max-h-[75vh] w-auto' : 'w-full h-full object-cover'} max-w-full object-contain rounded-lg border border-neutral-800 shadow-2xl cursor-pointer`}
+                      className={`${generatedImages.length <= 1 ? 'max-h-[60vh] md:max-h-[75vh] w-auto h-auto' : 'w-full h-full object-cover'} max-w-full object-contain rounded-lg border border-neutral-800 shadow-2xl cursor-pointer`}
                       onClick={() => {
                           setGeneratedImage(img);
-                          setRemoteImageUrl(remoteImageUrls[idx]);
                       }}
                     />
                     <div className="absolute top-4 right-4 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity z-10">
@@ -617,16 +645,18 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
                       </div>
                     </div>
 
+                    {error && <p role="alert" className="mb-3 text-sm text-red-300">{error}</p>}
                     <div className="flex gap-3">
                         <button
                             onClick={() => setIsSaveMode(false)}
+                            disabled={isSaving}
                             className="flex-1 py-3 text-sm text-neutral-400 hover:text-white transition-colors hover:bg-neutral-800 rounded-xl"
                         >
                             {tCommon('cancel')}
                         </button>
                         <button
                             onClick={handleSave}
-                            disabled={!newTitle.trim()}
+                            disabled={isSaving || !newTitle.trim()}
                             className="flex-1 py-3 bg-white text-black text-sm font-bold rounded-xl hover:bg-neutral-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                             {tSave('saveTemplate')}

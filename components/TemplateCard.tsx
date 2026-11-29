@@ -1,21 +1,26 @@
 'use client';
 
 import React from 'react';
+import GalleryImage from '@/components/GalleryImage';
 import { useTranslations } from 'next-intl';
-import { Template } from '@/types';
+import { TemplateSummary } from '@/types';
 import { Play, Copy, Image as ImageIcon, Lock, CheckCircle, XCircle, Clock } from 'lucide-react';
 
 interface TemplateCardProps {
-  template: Template;
-  onSelect: (t: Template) => void;
+  template: TemplateSummary;
+  onSelect: (t: TemplateSummary) => void;
   onApprove?: (id: string) => void;
   onReject?: (id: string) => void;
   showStatus?: boolean;
+  priority?: boolean;
 }
 
-const TemplateCard: React.FC<TemplateCardProps> = ({ template, onSelect, onApprove, onReject, showStatus }) => {
-  const t = useTranslations('template');
+const coverSizes = '(min-width: 1536px) 354px, (min-width: 1280px) 290px, (min-width: 1024px) 310px, (min-width: 768px) 348px, (min-width: 640px) 592px, calc(100vw - 48px)';
+const coverClassName = 'w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity duration-500';
 
+const TemplateCard: React.FC<TemplateCardProps> = ({ template, onSelect, onApprove, onReject, showStatus, priority }) => {
+  const t = useTranslations('template');
+  const remix = useTranslations('remix');
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
     navigator.clipboard.writeText(template.prompt);
@@ -42,20 +47,23 @@ const TemplateCard: React.FC<TemplateCardProps> = ({ template, onSelect, onAppro
         template.aspectRatio === "4:3" ? "aspect-[4/3]" :
         template.aspectRatio === "3:4" ? "aspect-[3/4]" : "aspect-square"
       }`}>
-        <img 
-          src={template.imageUrl} 
-          alt={template.title} 
-          className="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity duration-500"
-          loading="lazy"
-        />
-        
+        {template.imageUrl && (
+          <GalleryImage src={template.imageUrl} alt={template.title} fill sizes={coverSizes}
+            className={coverClassName} priority={priority} />
+        )}
+
         <div className="absolute top-2 right-2 flex flex-col gap-2">
-            {(template.referenceImage || (template.referenceImages && template.referenceImages.length > 0)) && (
+            {template.remixSubject && (
+                <span className="rounded-md bg-yellow-400 px-2 py-1 text-xs font-semibold text-black">
+                    {remix('try')}
+                </span>
+            )}
+            {template.referenceCount > 0 && (
                 <div className="bg-black/50 backdrop-blur-sm px-2 py-1 rounded-lg text-white/80 border border-white/10 flex items-center gap-1.5" title="Includes Reference Image(s)">
                     <ImageIcon size={12} />
                     <span className="text-[10px] font-medium">
-                         {template.referenceImages && template.referenceImages.length > 1
-                            ? `${template.referenceImages.length} ${t('refs')}`
+                         {template.referenceCount > 1
+                            ? `${template.referenceCount} ${t('refs')}`
                             : t('refImage')}
                     </span>
                 </div>
@@ -98,7 +106,7 @@ const TemplateCard: React.FC<TemplateCardProps> = ({ template, onSelect, onAppro
             ) : (
                 <button className="flex items-center gap-2 bg-white text-black px-4 py-2 rounded-full font-medium transform scale-95 group-hover:scale-100 transition-transform">
                     <Play size={16} fill="currentColor" />
-                    {t('tryThis')}
+                    {template.remixSubject ? remix('try') : t('tryThis')}
                 </button>
             )}
         </div>

@@ -33,7 +33,16 @@
 
 ## Google 与外部模型
 
-Google OAuth 的授权回调是 `https://nano-gallery.vnipanda.xyz/backend/auth/v1/callback`。用户于 2026-10-25 确认已将它加入原 Google Cloud OAuth 客户端。当前阿里云服务器直连 `oauth2.googleapis.com/token` 超时，用户选择暂不配置代理；Google 登录尚不可用，不能把入口跳转成功当作完整登录成功。密码登录已经验证。未来配置可信出站代理后需重新验证 Google 的令牌交换；生图也需单独验证 Google API 连通性及实际生成结果。
+Google OAuth 的授权回调是 `https://nano-gallery.vnipanda.xyz/backend/auth/v1/callback`，沿用原 Google Cloud OAuth 客户端和账号身份映射。阿里云直连 Google 超时的环境可使用 `compose.google-egress.yaml`。GoTrue 经私有 Docker 网络使用 WARP。WARP 注册状态保存在权限为 700 的 `data/google-egress/`，更换容器时继续使用。站内生图通过独立的 Mihomo 服务访问 Google Gemini 和 OpenAI 官方 API。 [生产部署说明](../../docs/aliyun-deployment.md#发布更新)
+
+在阿里云上重建时，从 Cloudflare 官方 APT 仓库取得并验证 `cloudflare-warp_2026.8.2115.0_amd64.deb`，保存为 `google-egress/warp.deb`。已验证版本的 SHA-256 为 `9667fccceb7b9b80c18cfeafb0a0f183b3070424c8d9f8a1cfba35311aa155c1`。先用以下命令启动代理，等健康检查成功后把这份配置安装为 `compose.override.yaml`，只重建 `auth` 服务。
+
+```sh
+docker compose -f compose.yaml -f compose.google-egress.yaml up -d --build --no-deps google-egress
+docker compose ps
+```
+
+验收包括重启代理后读取 Google 发现文档、线上授权跳转到原回调，以及用已有账号登录并刷新页面确认会话。使用管理员账号在「管理后台 → 生图 API」保存 Gemini API Key 和模型。在生产应用中验证真实生图与保存。回滚代理时恢复原 Compose override，并重建 `google-egress`。
 
 ## 备份与恢复
 

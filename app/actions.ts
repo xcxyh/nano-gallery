@@ -1,15 +1,24 @@
 'use server';
 
-import { GoogleGenAI, Part, GenerateContentResponse } from "@google/genai";
+import { randomUUID } from "node:crypto";
 import { createClient } from "@/utils/supabase/server";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { GenerationConfig, User, Template } from "@/types";
-import { revalidatePath } from "next/cache";
+import { GenerationConfig, User, Template, TemplateSummary } from "@/types";
+import { revalidatePath, revalidateTag } from 'next/cache';
+import { TEMPLATE_SUMMARY_FIELDS, toTemplateSummary, listPublicTemplates, PUBLIC_GALLERY_TAG } from '@/utils/gallery-templates';
 import { validateEmail, normalizeEmail, extractUsernameFromEmail } from "@/utils/username";
 import { DEFAULT_USER_CREDITS, ensureUserProfile, findAuthUserByEmail, getProvidersForUser, toAppUser } from "@/utils/auth";
 
+import { getImageSettings } from '@/utils/image-settings';
+import { generateGeminiImage } from '@/utils/gemini-images';
+import { generateOpenAIImage, prepareOpenAIImageRequest } from '@/utils/openai-images';
+import { ImageApiError, type ImageApiFailure } from '@/utils/image-api-errors';
+import { isImageProvider, PERSONAL_IMAGE_MODELS, type ImageSource } from '@/utils/image-options';
+import { prepareRemix, REMIX_WORKS_BUCKET } from '@/utils/remix-generation';
+import { getPersonalImageKey } from '@/utils/personal-image-keys';
+import { parseReferenceImage, resolveTemplateReferences } from '@/utils/template-references';
+
 const ADMIN_CODE = process.env.ADMIN_ACCESS_CODE?.trim() || null;
-const MODEL_NAME = "gemini-3-pro-image-preview";
 
 // --- Auth Actions ---
 
@@ -242,216 +251,123 @@ export async function getSessionAction() {
 
 // --- Generation Action ---
 
-export async function generateImageAction(config: GenerationConfig): Promise<{ 
-  success: boolean; 
-  imageBase64?: string; 
-  imageUrl?: string; 
-  images?: { base64: string; url: string }[];
-  error?: string; 
-  remainingCredits?: number 
+export async function generateImageAction(config: GenerationConfig) {
+  return generateImage(config);
+}
+
+export async function generateRemixAction(id: string, subject: FormData, source: ImageSource) {
+  return generateImage({ prompt: '', aspectRatio: '1:1', imageSize: '1K', source }, { id, subject });
+}
+
+async function generateImage(config: GenerationConfig, remix?: { id: string; subject: FormData }): Promise<{
+  success: boolean;
+  images?: { url: string }[];
+  error?: string;
+  errorCode?: ImageApiFailure;
+  remainingCredits?: number;
 }> {
-  const supabase = await createClient();
+  const client = await createClient();
+  const { data: { user } } = await client.auth.getUser();
+  if (!user) return { success: false, error: 'Unauthorized' };
 
-  // 1. Verify User
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) {
-    return { success: false, error: "Unauthorized" };
+  const { data: profile } = await supabaseAdmin.from('profiles')
+    .select('credits,role').eq('id', user.id).single();
+  if (!profile) return { success: false, error: 'Profile not found' };
+
+  const costBySize = { '1K': 1, '2K': 2, '4K': 4 };
+  const costPerImage = costBySize[config?.imageSize];
+  const imageCount = config?.imageCount ?? 1;
+  const prompt = typeof config?.prompt === 'string' ? config.prompt.trim() : '';
+  const source = config?.source ?? 'site';
+  const validRatios = ['1:1', '3:4', '4:3', '9:16', '16:9'];
+  if ((!prompt && !remix) || !costPerImage || !validRatios.includes(config.aspectRatio) ||
+    (source !== 'site' && !isImageProvider(source)) ||
+    !Number.isInteger(imageCount) || imageCount < 1 || imageCount > 3) {
+    return { success: false, errorCode: 'generationFailed' };
   }
 
-  // 2. Check Credits (Server Side DB Check)
-  const { data: profile } = await supabaseAdmin
-    .from('profiles')
-    .select('credits, role')
-    .eq('id', user.id)
-    .single();
-
-  if (!profile) return { success: false, error: "Profile not found" };
-
-  // Calculate cost based on image size and count
-  const imageCount = Math.min(Math.max(config.imageCount || 1, 1), 3);
-  let costPerImage = 1;
-  if (config.imageSize === '2K') costPerImage = 2;
-  if (config.imageSize === '4K') costPerImage = 4;
-
-  const totalCost = costPerImage * imageCount;
-
-  // For non-admin users, check credits upfront for better UX
-  if (profile.role !== 'admin' && profile.credits < totalCost) {
-    return { success: false, error: `Insufficient credits. Need ${totalCost} credits, but you have ${profile.credits}.` };
+  const chargeCredits = source === 'site' && profile.role !== 'admin';
+  if (chargeCredits && profile.credits < costPerImage * imageCount) {
+    return { success: false, errorCode: 'insufficientCredits' };
   }
-
-  // 3. Call Gemini API
-  const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
-  if (!apiKey) {
-    console.error("GEMINI_API_KEY or API_KEY environment variable is missing");
-    return { success: false, error: "API Key 未配置。请在 .env.local 中设置 GEMINI_API_KEY" };
-  }
-
-  if (apiKey === 'placeholder-key' || apiKey.length < 10) {
-    console.error("Invalid API key detected");
-    return { success: false, error: "API Key 无效。请检查 .env.local 中的 GEMINI_API_KEY 配置" };
-  }
-
-  const ai = new GoogleGenAI({ apiKey });
 
   try {
-    const parts: Part[] = [{ text: config.prompt }];
+    const settings = source === 'site'
+      ? await getImageSettings()
+      : { enabled: true, model: PERSONAL_IMAGE_MODELS[source], apiKey: await getPersonalImageKey(user.id, source) };
+    if (!settings.enabled) throw new ImageApiError('disabled');
+    if (!settings.apiKey) throw new ImageApiError(source === 'site' ? 'noKey' : 'personalKeyMissing');
 
-    // Handle reference images
-    if (config.referenceImages && config.referenceImages.length > 0) {
-      config.referenceImages.forEach(image => {
-        const [metadata, base64Data] = image.split(',');
-        const mimeType = metadata.match(/:(.*?);/)?.[1] || 'image/png';
-        parts.push({
-          inlineData: {
-            data: base64Data,
-            mimeType
-          }
-        });
-      });
-    } else if (config.referenceImage) { // Legacy fallback
-      const [metadata, base64Data] = config.referenceImage.split(',');
-      const mimeType = metadata.match(/:(.*?);/)?.[1] || 'image/png';
-      parts.push({ 
-        inlineData: { 
-          data: base64Data, 
-          mimeType 
-        } 
-      });
-    }
-
-    console.log("Calling Gemini API with model:", MODEL_NAME);
-    console.log("Prompt length:", config.prompt.length);
-    console.log("Generating images:", imageCount);
-
-    // Generate multiple images in parallel
-    const generatePromises = Array(imageCount).fill(0).map(() => 
-      ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: { parts },
-        config: {
-          imageConfig: {
-            aspectRatio: config.aspectRatio,
-            imageSize: config.imageSize
-          }
-        }
-      })
-    );
-
-    const responses = await Promise.all(generatePromises);
-    const generatedImages: { base64: string; url: string }[] = [];
-
-    for (const response of responses) {
-        if (!response.candidates || response.candidates.length === 0) {
-          // One failed, maybe skip or throw? throw for now
-          throw new Error("No candidates returned from the model.");
-        }
-        
-        const content = response.candidates[0].content;
-        let base64Image = "";
-        
-        if (content && content.parts) {
-          for (const part of content.parts) {
-            if (part.inlineData && part.inlineData.data) {
-              base64Image = part.inlineData.data;
-              break; 
-            }
-          }
-        }
-
-        if (!base64Image) continue; // Skip if this one failed but others might succeed? Or fail all? 
-        // For robustness, let's process what we got.
-
-        // 4. Upload to Supabase Storage
-        const buffer = Buffer.from(base64Image, 'base64');
-        const fileName = `${user.id}/${Date.now()}_${Math.random().toString(36).substring(7)}.png`;
-
-        const { error: uploadError } = await supabaseAdmin.storage
-          .from('images')
-          .upload(fileName, buffer, { contentType: 'image/png' });
-
-        if (uploadError) {
-            console.error("Failed to upload image:", uploadError);
-            continue;
-        }
-
-        const { data: { publicUrl } } = supabaseAdmin.storage
-          .from('images')
-          .getPublicUrl(fileName);
-        
-        generatedImages.push({
-            base64: `data:image/png;base64,${base64Image}`,
-            url: publicUrl
-        });
-    }
-
-    if (generatedImages.length === 0) {
-        throw new Error("Failed to generate any images.");
-    }
-
-    // 5. Deduct Credits (Atomic operation to prevent race conditions)
-    let newCredits = profile.credits;
-    if (profile.role !== 'admin') {
-      // Try atomic deduction via RPC first
-      const { data: deductResult, error: deductError } = await supabaseAdmin
-        .rpc('deduct_credits', { user_id: user.id, amount: totalCost });
-
-      if (deductError || !deductResult?.success) {
-        // RPC not available, use fallback with conditional update
-        console.warn("RPC deduct_credits not available, using fallback:", deductError);
-
-        const { data: updatedProfile, error: updateError } = await supabaseAdmin
-          .from('profiles')
-          .update({ credits: profile.credits - totalCost })
-          .eq('id', user.id)
-          .gte('credits', totalCost)  // Condition: credits must be >= deduction amount
-          .select('credits')
-          .single();
-
-        if (updateError || !updatedProfile) {
-          console.error("Failed to deduct credits:", updateError);
-          return { success: false, error: "积分扣除失败，请重试" };
-        }
-
-        newCredits = updatedProfile.credits;
-      } else {
-        newCredits = deductResult.remainingCredits;
-      }
-      console.log("Credits deducted successfully:", newCredits);
-    }
-
-    return {
-      success: true,
-      imageBase64: generatedImages[0].base64, // Backward compatibility
-      imageUrl: generatedImages[0].url, // Backward compatibility
-      images: generatedImages,
-      remainingCredits: newCredits
-    };
-
-  } catch (error: any) {
-    console.error("Gen Error:", error);
-    console.error("Error details:", {
-      message: error.message,
-      cause: error.cause,
-      stack: error.stack?.substring(0, 500)
+    const prepared = remix
+      ? await prepareRemix(client, remix.id, remix.subject.get('subject'), profile.role === 'admin')
+      : null;
+    const setup = prepared ? { ...config, aspectRatio: prepared.aspectRatio } : config;
+    const text = prepared?.prompt ?? prompt;
+    const selected = config.referenceImages?.length ? config.referenceImages : (config.referenceImage ? [config.referenceImage] : []);
+    const originals = prepared?.referenceImages ?? await resolveTemplateReferences(client, selected).catch(() => {
+      throw new ImageApiError('invalidReferences');
     });
+    const references = originals.map(image => parseReferenceImage(image)!);
+    const openAIRequest = source === 'openai' ? await prepareOpenAIImageRequest(user.id, text, setup, references) : null;
+    const parts = [{ text }, ...references.map(inlineData => ({ inlineData }))];
 
-    // 提供更详细的错误信息
-    let errorMessage = "图片生成失败";
+    const storage = supabaseAdmin.storage.from(prepared ? REMIX_WORKS_BUCKET : 'images');
+    const attempts = await Promise.allSettled(Array.from({ length: imageCount }, async () => {
+      const image = openAIRequest
+        ? await generateOpenAIImage(settings.apiKey, openAIRequest)
+        : await generateGeminiImage(settings, setup, parts);
+      const extension = image.mimeType === 'image/jpeg' ? 'jpg' : image.mimeType.split('/')[1];
+      const id = randomUUID();
+      const file = user.id + '/' + id + '.' + extension;
+      const { error } = await storage.upload(file, Buffer.from(image.data, 'base64'), { contentType: image.mimeType });
+      if (error) throw new ImageApiError('generationFailed');
+      const url = prepared ? '/api/remix-works/' + id : storage.getPublicUrl(file).data.publicUrl;
+      return { id, file, url };
+    }));
 
-    if (error.message?.includes('fetch failed') || error.message?.includes('network') || error.cause?.code === 'ECONNREFUSED') {
-      errorMessage = "网络连接失败。请检查网络连接或 API 服务是否可用";
-    } else if (error.message?.includes('401') || error.message?.includes('Unauthorized')) {
-      errorMessage = "API Key 无效或已过期。请检查 .env.local 中的 GEMINI_API_KEY";
-    } else if (error.message?.includes('403') || error.message?.includes('Forbidden')) {
-      errorMessage = "API 访问被拒绝。请检查 API Key 权限或配额";
-    } else if (error.message?.includes('429') || error.message?.includes('rate limit')) {
-      errorMessage = "API 请求频率过高，请稍后重试";
-    } else if (error.message) {
-      errorMessage = error.message;
+    const delivered = attempts.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    if (delivered.length === 0) {
+      const firstError = attempts.find(result => result.status === 'rejected');
+      throw firstError?.reason ?? new ImageApiError('generationFailed');
     }
 
-    return { success: false, error: errorMessage };
+    if (prepared && remix) {
+      const work = delivered[0];
+      const { data, error } = await supabaseAdmin.rpc('complete_remix_work', {
+        work_id: work.id, user_id: user.id, source_id: remix.id, work_title: prepared.title,
+        work_prompt: prepared.workPrompt, ratio: prepared.aspectRatio, path: work.file, cost: chargeCredits ? 1 : 0,
+      });
+      if (error) {
+        const { data: committed, error: readError } = await client.from('remix_works').select('id').eq('id', work.id).maybeSingle();
+        if (committed) return { success: true, images: [{ url: work.url }] };
+        if (!readError) await storage.remove([work.file]);
+        throw new ImageApiError('generationFailed');
+      }
+      if (!data?.success) {
+        await storage.remove([work.file]);
+        throw new ImageApiError('insufficientCredits');
+      }
+      return { success: true, images: [{ url: work.url }], remainingCredits: data.remainingCredits ?? undefined };
+    }
+
+    let remainingCredits: number | undefined;
+    if (chargeCredits) {
+      const { data, error } = await supabaseAdmin.rpc('deduct_credits', {
+        user_id: user.id, amount: costPerImage * delivered.length,
+      });
+      if (error || !data?.success) {
+        const { error: cleanupError } = await storage.remove(delivered.map(image => image.file));
+        if (cleanupError) console.error('Image generation could not clean up undelivered uploads');
+        throw new ImageApiError(error ? 'generationFailed' : 'insufficientCredits');
+      }
+      remainingCredits = data.remainingCredits;
+    }
+
+    return { success: true, images: delivered.map(({ url }) => ({ url })), remainingCredits };
+  } catch (error) {
+    const errorCode = error instanceof ImageApiError ? error.code : 'generationFailed';
+    console.error('Image generation failed:', errorCode);
+    return { success: false, errorCode };
   }
 }
 
@@ -472,14 +388,22 @@ export async function saveTemplateAction(template: Template) {
   const isAdmin = profile?.role === 'admin';
   const status = isAdmin ? 'approved' : 'pending';
 
+  let references: string[];
+  try {
+    const selected = template.referenceImages?.length ? template.referenceImages : (template.referenceImage ? [template.referenceImage] : []);
+    references = await resolveTemplateReferences(supabase, selected);
+  } catch {
+    return { success: false, error: 'Reference images could not be saved' };
+  }
+
   // Convert FE Template model to DB columns
   const templateData = {
     title: template.title,
     prompt: template.prompt,
     aspect_ratio: template.aspectRatio,
     image_url: template.imageUrl,
-    reference_image: template.referenceImage,
-    reference_images: template.referenceImages,
+    reference_image: references[0],
+    reference_images: references,
     author: template.author,
     owner_id: user.id,
     is_published: template.isPublished,
@@ -506,49 +430,13 @@ export async function saveTemplateAction(template: Template) {
     }
   }
 
-  revalidatePath('/');
+  if (isAdmin) revalidateTag(PUBLIC_GALLERY_TAG);
+  revalidatePath('/[locale]', 'page');
   return { success: true };
 }
 
 export async function getTemplatesAction(page: number = 1, limit: number = 20, search: string = '') {
-  const supabase = await createClient();
-
-  const from = (page - 1) * limit;
-  const to = from + limit - 1;
-
-  // Optimize query: select necessary fields + check for reference images using JSONB functions
-  let query = supabase
-    .from('templates')
-    .select('id, title, prompt, aspect_ratio, image_url, author, owner_id, is_published, status, created_at, reference_image, reference_images')
-    .eq('status', 'approved')
-    .eq('is_published', true); // Only show published templates
-
-  // Add search filter if provided (optimized to avoid full table scan)
-  if (search) {
-    query = query.or(`title.ilike.%${search}%,prompt.ilike.%${search}%`);
-  }
-
-  // Finalize query with optimized ordering
-  const { data, error } = await query
-    .order('created_at', { ascending: false, nullsFirst: false })
-    .range(from, to);
-
-  if (error) return [];
-
-  return data.map((t: any) => ({
-    id: t.id.toString(),
-    title: t.title,
-    prompt: t.prompt,
-    aspectRatio: t.aspect_ratio,
-    imageUrl: t.image_url,
-    // Keep reference image data for UI indicator, but it's minimal (just the reference to check existence)
-    referenceImage: t.reference_image,
-    referenceImages: t.reference_images,
-    author: t.author,
-    ownerId: t.owner_id,
-    isPublished: t.is_published,
-    status: t.status
-  })) as Template[];
+  return listPublicTemplates(page, limit, search);
 }
 
 export async function getMyTemplatesAction(page: number = 1, limit: number = 20, search: string = '') {
@@ -560,10 +448,9 @@ export async function getMyTemplatesAction(page: number = 1, limit: number = 20,
   const from = (page - 1) * limit;
   const to = from + limit - 1;
 
-  // Optimize query: select necessary fields + check for reference images
   let query = supabase
     .from('templates')
-    .select('id, title, prompt, aspect_ratio, image_url, author, owner_id, is_published, status, created_at, reference_image, reference_images')
+    .select(TEMPLATE_SUMMARY_FIELDS)
     .eq('owner_id', user.id);
 
   if (search) {
@@ -576,93 +463,5 @@ export async function getMyTemplatesAction(page: number = 1, limit: number = 20,
 
   if (error) return [];
 
-  return data.map((t: any) => ({
-    id: t.id.toString(),
-    title: t.title,
-    prompt: t.prompt,
-    aspectRatio: t.aspect_ratio,
-    imageUrl: t.image_url,
-    referenceImage: t.reference_image,
-    referenceImages: t.reference_images,
-    author: t.author,
-    ownerId: t.owner_id,
-    isPublished: t.is_published,
-    status: t.status
-  })) as Template[];
-}
-
-export async function getPendingTemplatesAction(page: number = 1, limit: number = 20, search: string = '') {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return [];
-
-  // Check if admin
-  const { data: profile } = await supabaseAdmin
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single();
-
-  if (profile?.role !== 'admin') return [];
-
-  const from = (page - 1) * limit;
-  const to = from + limit - 1;
-
-  // Optimize query: select necessary fields + check for reference images
-  let query = supabase
-    .from('templates')
-    .select('id, title, prompt, aspect_ratio, image_url, author, owner_id, is_published, status, created_at, reference_image, reference_images')
-    .eq('status', 'pending');
-
-  if (search) {
-    query = query.or(`title.ilike.%${search}%,prompt.ilike.%${search}%`);
-  }
-
-  const { data, error } = await query
-    .order('created_at', { ascending: false, nullsFirst: false })
-    .range(from, to);
-
-  if (error) return [];
-
-  return data.map((t: any) => ({
-    id: t.id.toString(),
-    title: t.title,
-    prompt: t.prompt,
-    aspectRatio: t.aspect_ratio,
-    imageUrl: t.image_url,
-    referenceImage: t.reference_image,
-    referenceImages: t.reference_images,
-    author: t.author,
-    ownerId: t.owner_id,
-    isPublished: t.is_published,
-    status: t.status
-  })) as Template[];
-}
-
-export async function updateTemplateStatusAction(templateId: string, status: 'approved' | 'rejected') {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { success: false, error: "Unauthorized" };
-
-  // Check if admin
-  const { data: profile } = await supabaseAdmin
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single();
-
-  if (profile?.role !== 'admin') return { success: false, error: "Forbidden" };
-
-  const { error } = await supabaseAdmin
-    .from('templates')
-    .update({ status: status })
-    .eq('id', templateId);
-
-  if (error) {
-    console.error("Update Status Error", error);
-    return { success: false, error: error.message };
-  }
-
-  revalidatePath('/');
-  return { success: true };
+  return data.map(toTemplateSummary);
 }

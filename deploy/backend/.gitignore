@@ -8,3 +8,5 @@ migration-export/
 *.log
 __pycache__/
 action-ids.json
+google-egress/warp.deb
+compose.override.yaml

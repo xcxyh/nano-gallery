@@ -1,0 +1,30 @@
+services:
+  auth:
+    environment:
+      HTTPS_PROXY: http://google-egress:40001
+      NO_PROXY: localhost,127.0.0.1,db,rest,storage,nano-gallery.vnipanda.xyz
+    networks:
+      - default
+      - google-egress
+  google-egress:
+    image: nano-gallery-google-egress:2026.8.2115.0
+    build: ./google-egress
+    restart: unless-stopped
+    init: true
+    ports: ['127.0.0.1:3041:40001']
+    mem_limit: 320m
+    pids_limit: 128
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    volumes:
+      - ./data/google-egress:/var/lib/cloudflare-warp
+    networks: [google-egress]
+    healthcheck:
+      test: [CMD, curl, -fsS, --proxy, 'http://127.0.0.1:40001', --max-time, '8', -o, /dev/null, 'https://accounts.google.com/.well-known/openid-configuration']
+      interval: 2m
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+networks:
+  google-egress:

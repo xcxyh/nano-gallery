@@ -3,7 +3,7 @@
 2026-10-25 已将本地 Next.js 项目部署到阿里云，域名为 https://nano-gallery.vnipanda.xyz/ 。
 
 - SSH：`root@47.113.195.7`；使用已有 SSH 密钥，不在仓库保存密钥。
-- 发布目录：`/opt/nano-gallery/releases/20261025-selfhosted`
+- 发布目录：`/opt/nano-gallery/releases/20261129-gallery-structured-remix-mobile`
 - 当前版本：`/opt/nano-gallery/current` 符号链接。
 - 应用：`nano-gallery.service`，www 用户运行，仅监听 `127.0.0.1:3020`，已开启开机自启和失败重启。
 - Nginx：`/www/server/panel/vhost/nginx/nano-gallery.vnipanda.xyz.conf`
@@ -12,6 +12,34 @@
 - 自动续期：`/etc/cron.d/nano-gallery-cert-renew`，每天 04:39；剩余不足 30 天时续期，Nginx 检查通过后才重载。
 
 ## 发布更新
+
+结构化「做同款」使用 [Remix 迁移](../supabase/migrations/20261129_add_structured_remix.sql)。管理员可在模板管理中配置主体、底图及固定参考图。迁移给三个既有模板建立草稿，验收出图后在后台启用。生成作品存入私有 `remix-works`，由作品路由核对归属，用户确认发布时复制成品进入原有审核流程。主体原图只参与生图请求。
+
+画廊首批模板随页面返回，公开列表缓存由模板发布操作失效。封面、预览和后台缩略图先在本机读取公开图片，再经 Next.js 转码。服务端通过本机 Auth、PostgREST 和 Storage 访问同一套后端，浏览器使用原公网服务地址。
+
+2026-11-29 加入「我的 API」。个人生图支持 Gemini 和 OpenAI GPT Image，配置页提供对应平台的密钥入口。上线前应用 [个人密钥迁移](../supabase/migrations/20261129_add_personal_image_keys.sql)。应用按账号和供应商保存加密密钥，仅运行账号可读加密主密钥。
+
+- `PERSONAL_IMAGE_KEY_FILE=/opt/nano-gallery/shared/personal-image-keys.key`。文件由 `www` 持有，权限 600，内容为 32 字节随机值的十六进制编码。跨版本复用。恢复数据库备份时需要恢复对应的主密钥。
+- Gemini 使用现有 `GEMINI_HTTP_PROXY`。工作室只有使用站点 API 时扣站点积分，个人 API 由所选供应商账户结算。
+
+2026-11-29 上线模板后台和生图 API 设置。发布前应用 [参考图查询迁移](../supabase/migrations/20261129_add_template_reference_lookup.sql)。模板打开时通过小图接口展示参考图，通过生产机本地 PostgREST 取原图，并沿用模板的访问权限。中文后台位于 `/zh/admin`。
+
+生图通过 `nano-gallery-gemini-proxy.service` 访问 Google Gemini 和 OpenAI。该服务运行官方 Mihomo v1.19.34，只监听 `127.0.0.1:3042`，只转发 `generativelanguage.googleapis.com` 和 `api.openai.com`，由 systemd 在开机时启动。GoTrue 的 Google 登录通过 WARP 访问 Google。
+
+更换节点后需要重新验证模型访问。当前生产选择已经用现有个人密钥验证过的日本节点 `Japan-1`。订阅保存为 `/etc/nano-gallery/gemini-egress/subscription.url`，仅 root 可读。Mihomo 配置使用该订阅的节点快照。节点发生变化时，从订阅更新私有配置，再实际验证模型访问。回退时使用当前发布目录内的 `.env.local.bak-gemini-egress-*` 恢复应用配置并重启 `nano-gallery`。
+
+应用环境中的配置如下。持久化目录由 `www` 独占，权限 700。由后台写入的生图配置文件权限为 600。
+
+```dotenv
+GALLERY_INTERNAL_REST_URL=http://127.0.0.1:3032
+GALLERY_INTERNAL_AUTH_URL=http://127.0.0.1:3031
+GALLERY_INTERNAL_STORAGE_URL=http://127.0.0.1:3033
+GEMINI_HTTP_PROXY=http://127.0.0.1:3042
+OPENAI_HTTP_PROXY=http://127.0.0.1:3042
+IMAGE_SETTINGS_FILE=/opt/nano-gallery/shared/image-generation.json
+```
+
+2026-11-28 的画廊修复要求先执行 [参考图计数迁移](../supabase/migrations/20261128_add_template_reference_count.sql)。列表只读取参考图数量，打开模板时读取该模板的原参考图。公开画廊通过 Next.js 生成并缓存 WebP 封面。跨平台打包时，要从 lockfile 带齐目标服务器使用的 sharp 原生包和 libvips。原图继续由现有存储提供。应用可切回 `20261128-gallery-reference-detail`，继续使用当前阿里云数据库。
 
 1. 在独立临时工作目录复制源码和 `.env.local`，不要覆盖本地未提交改动。安装与目标版本一致的依赖。
 2. Next.js 配置使用 `output: 'standalone'`。运行 `npm run build` 和 `npx tsc --noEmit`。
@@ -43,7 +71,7 @@ systemctl restart nano-gallery
 
 生产构建及 TypeScript 检查通过。真实 Next.js 服务端操作已验证模板读取、模板保存及待审核状态、密码登录、会话保持、注销和公开 HTTPS 图片。另已验证原密码哈希/角色/积分/归属一致、行级访问隔离、禁止普通用户绕过审核与积分透支，临时验证记录均已清理。
 
-Google Cloud 新回调已由用户确认添加，但服务器直连 Google 令牌接口超时；用户选择暂不配置代理，Google 登录尚不可用。生图未实际调用。需要配置可信出站网络后单独验证 Google 登录及生图。
+Google Cloud 的回调已由用户确认添加。GoTrue 通过 WARP 访问 Google 授权接口，应用通过 WARP 的本机端口访问 Gemini。配置和回滚见 [后端手册](../deploy/backend/README.md#google-与外部模型)。
 
 项目尚未配置 ESLint，单独执行 npm run lint 会进入首次配置提示，本次未新增 ESLint 配置。生产密钥仅保留在服务器的受保护配置中；本地 .env.local 没有覆盖，仍是旧配置。本地调试对接自建后端前须按 .env.local.example 另行配置，不能把旧云库当作当前生产数据源。
 
