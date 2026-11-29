@@ -1,4 +1,4 @@
-import type { ImageSource } from '@/utils/image-options';
+import type { ImageSelection, ImageSource } from '@/utils/image-options';
 import type { RemixInput, RemixSubject } from '@/utils/remix-recipe';
 
 export interface User {
@@ -39,6 +39,7 @@ export interface GenerationConfig {
   imageSize: ImageSize;
   imageCount?: number;
   source?: ImageSource;
+  imageSelection?: ImageSelection;
   referenceImage?: string;
   referenceImages?: string[]; // Multiple reference images (Base64)
 }

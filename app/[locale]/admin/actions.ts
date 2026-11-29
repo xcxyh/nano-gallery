@@ -3,8 +3,10 @@
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { PUBLIC_GALLERY_TAG } from '@/utils/gallery-templates';
 import { isGalleryAdmin } from '@/utils/admin';
-import { getImageSettings, saveImageSettings, validImageKey, validImageModel } from '@/utils/image-settings';
+import { getImageSettings, getSiteImageKey, saveImageSettings, validImageKey } from '@/utils/image-settings';
 import { testGeminiModel } from '@/utils/gemini-images';
+import { testOpenAIModel } from '@/utils/openai-images';
+import { findImageModel, IMAGE_MODELS, isImageProvider } from '@/utils/image-options';
 import { ImageApiError } from '@/utils/image-api-errors';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 
@@ -40,26 +42,38 @@ export async function moderateTemplate(templateId: string, operation: string, st
   return 'ok';
 }
 
-export async function updateImageConnection(form: FormData, testOnly: boolean) {
+export async function updateImageConnection(provider: unknown, form: FormData, testOnly: boolean) {
   if (!await isGalleryAdmin()) return 'forbidden';
+  if (!isImageProvider(provider)) return 'error';
   const model = String(form.get('model') ?? '').trim();
   const inputKey = String(form.get('apiKey') ?? '').trim();
+  const useDefault = form.get('useAdministratorKey') === 'on';
   const enabled = form.get('enabled') === 'on';
-  if (!validImageModel(model)) return 'invalidModel';
+  if (!findImageModel(provider, model)) return 'invalidModel';
   if (inputKey && !validImageKey(inputKey)) return 'invalidKey';
+  if (useDefault && inputKey) return 'keySourceConflict';
+  const choices = form.getAll('models');
+  const models = IMAGE_MODELS[provider].map(option => option.id).filter(id => choices.includes(id));
+  if (!testOnly && !models.includes(model)) return 'invalidModel';
 
   try {
-    const existing = await getImageSettings();
-    const settings = { enabled, model, apiKey: inputKey || existing.apiKey };
-    if (testOnly || (enabled && (settings.apiKey !== existing.apiKey || model !== existing.model || !existing.enabled))) {
-      await testGeminiModel(settings);
-    } else if (enabled && !settings.apiKey) {
-      return 'noKey';
+    const existing = await getImageSettings(provider).catch(error => {
+      if (!inputKey && !useDefault) throw error;
+      return null;
+    });
+    const override = useDefault ? '' : inputKey || existing?.apiKey || '';
+    const apiKey = (enabled || testOnly) ? await getSiteImageKey(provider, override) : '';
+    if ((enabled || testOnly) && !apiKey) return 'noKey';
+    const test = (id: string) => provider === 'openai' ? testOpenAIModel(apiKey, id) : testGeminiModel({ model: id, apiKey });
+    if (testOnly) {
+      await test(model);
+      return 'connectionOk';
     }
-    if (testOnly) return 'connectionOk';
+    if (enabled) await Promise.all(models.map(test));
 
-    await saveImageSettings(settings);
+    await saveImageSettings(provider, { enabled, model, models, apiKey: override });
     revalidatePath('/[locale]/admin', 'page');
+    revalidatePath('/[locale]', 'page');
     return 'settingsSaved';
   } catch (error) {
     return error instanceof ImageApiError ? error.code : 'error';

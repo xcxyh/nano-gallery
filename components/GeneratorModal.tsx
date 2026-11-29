@@ -6,11 +6,10 @@ import { useLocale, useTranslations } from 'next-intl';
 import { X, Sparkles, Save, Download, RefreshCw, AlertCircle, ImagePlus, Trash2, Globe, Lock, UserCircle, Coins } from 'lucide-react';
 import { Template, AspectRatio, ImageSize, User } from '@/types';
 import { generateImageAction } from '@/app/actions';
-import { IMAGE_ASPECT_RATIOS, IMAGE_SIZES, PERSONAL_IMAGE_MODELS, type ImageProvider, type ImageSource } from '@/utils/image-options';
-import { IMAGE_CREDITS } from '@/utils/image-credits';
+import { IMAGE_ASPECT_RATIOS, IMAGE_SIZES, type ImageProvider, type SiteImageOption } from '@/utils/image-options';
 import { openAIImageSize } from '@/utils/openai-image-sizes';
 import GalleryImage from '@/components/GalleryImage';
-import SelectControl from '@/components/SelectControl';
+import ImageServicePicker, { useImageService } from '@/components/ImageServicePicker';
 
 interface GeneratorModalProps {
   isOpen: boolean;
@@ -19,6 +18,8 @@ interface GeneratorModalProps {
   onSaveTemplate: (t: Template) => Promise<void>;
   user: User | null;
   personalProviders: ImageProvider[];
+  siteOptions: SiteImageOption[];
+  localPreview?: boolean;
   showMembershipPreview?: boolean;
   setUser: (u: User) => void;
   onLoginRequest: () => void;
@@ -31,6 +32,8 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
   onSaveTemplate,
   user,
   personalProviders,
+  siteOptions,
+  localPreview,
   showMembershipPreview,
   setUser,
   onLoginRequest
@@ -46,9 +49,9 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
   const membership = useTranslations('membership');
 
   const [prompt, setPrompt] = useState('');
-  const [source, setSource] = useState<ImageSource>('site');
+  const picker = useImageService(siteOptions, personalProviders);
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("1:1");
-  const [imageSize, setImageSize] = useState<ImageSize>("1K");
+  const [requestedSize, setImageSize] = useState<ImageSize>("1K");
   const [imageCount, setImageCount] = useState<number>(1);
   const [referenceImages, setReferenceImages] = useState<string[]>([]);
   
@@ -69,11 +72,12 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const cost = IMAGE_CREDITS[imageSize] * imageCount;
-  const usingSite = source === 'site';
+  const imageSize = picker.sizes.includes(requestedSize) ? requestedSize : picker.sizes[0] ?? '1K';
+  const cost = (picker.model?.credits[imageSize] ?? 0) * imageCount;
+  const usingSite = picker.selection.source === 'site';
   const usesSiteCredits = usingSite && user?.role !== 'admin';
   const insufficientCredits = usesSiteCredits && user != null && user.credits < cost;
-  const missingPersonalKey = source !== 'site' && !personalProviders.includes(source);
+  const serviceUnavailable = !picker.ready;
 
   useEffect(() => {
     if (isOpen) {
@@ -134,7 +138,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
   };
 
   const handleGenerate = async () => {
-    if (!prompt.trim()) return;
+    if (!prompt.trim() || !picker.ready) return;
     
     if (!user) {
         onLoginRequest();
@@ -155,7 +159,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
         aspectRatio,
         imageSize,
         imageCount,
-        source,
+        imageSelection: picker.selection,
         referenceImages: referenceImages.length > 0 ? referenceImages : undefined
       });
 
@@ -397,6 +401,12 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
                )}
             </div>
 
+            {(user || localPreview) && (
+              <div className="space-y-2">
+                {user && <Link href={'/' + locale + '/settings/api'} target="_blank" rel="noreferrer" className="block text-right text-xs text-yellow-300 underline-offset-4 hover:underline">{tApi('title')}</Link>}
+                <ImageServicePicker picker={picker} disabled={isGenerating} onChange={() => setError(null)} />
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-neutral-400 uppercase tracking-wider mb-2">{t('ratio')}</label>
@@ -424,11 +434,11 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
                     onChange={(e) => setImageSize(e.target.value as ImageSize)}
                     className="w-full bg-neutral-900 border border-neutral-800 rounded-lg p-2 text-sm text-white focus:outline-none"
                   >
-                    {IMAGE_SIZES.map((size, index) => (
+                    {picker.sizes.map(size => (
                       <option value={size} key={size}>
-                        {source === 'openai'
+                        {picker.selection.provider === 'openai'
                           ? openAIImageSize(size, aspectRatio).replace('x', ' × ')
-                          : t(['standard', 'high', 'ultra'][index]) + ' (' + size + ')'}
+                          : t(['standard', 'high', 'ultra'][IMAGE_SIZES.indexOf(size)]) + ' (' + size + ')'}
                       </option>
                     ))}
                   </select>
@@ -461,28 +471,6 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
               </div>
             )}
             
-            {user && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="image-api-source" className="text-sm font-medium text-neutral-300">{tApi('apiSource')}</label>
-                  <Link href={'/' + locale + '/settings/api'} target="_blank" rel="noreferrer" className="text-xs text-yellow-300 underline-offset-4 hover:underline">{tApi('title')}</Link>
-                </div>
-                <SelectControl id="image-api-source" value={source} disabled={isGenerating}
-                  onChange={e => { setSource(e.target.value as ImageSource); setError(null); }}>
-                  <option value="site">{tApi('site')}</option>
-                  {(Object.keys(PERSONAL_IMAGE_MODELS) as ImageProvider[]).map(provider => {
-                    const configured = personalProviders.includes(provider);
-                    return (
-                      <option key={provider} value={provider} disabled={!configured}>
-                        {tApi(provider) + (configured ? '' : ' · ' + tApi('unconfigured'))}
-                      </option>
-                    );
-                  })}
-                </SelectControl>
-                {!usingSite && <p className="text-xs text-neutral-400">{tApi('personalBilling')}</p>}
-              </div>
-            )}
-
             {user && usingSite && (
                 <div className={`p-4 rounded-xl flex items-center justify-between text-sm ${
                     insufficientCredits ? 'bg-red-900/10 border border-red-900/30' : 'bg-neutral-900/50 border border-neutral-800'
@@ -497,7 +485,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
           </div>
 
           <div className="mt-6 pt-6 border-t border-neutral-800 space-y-3">
-            {usesSiteCredits && <p className="text-xs text-neutral-400">{t('creditEstimate', { credits: cost })}</p>}
+            {usesSiteCredits && picker.ready && <p className="text-xs text-neutral-400">{t('creditEstimate', { credits: cost })}</p>}
             {!user ? (
                  <button
                     onClick={onLoginRequest}
@@ -509,9 +497,9 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
             ) : (
                 <button
                 onClick={handleGenerate}
-                disabled={isGenerating || !prompt.trim() || insufficientCredits || missingPersonalKey}
+                disabled={isGenerating || !prompt.trim() || insufficientCredits || serviceUnavailable}
                 className={`w-full py-3.5 rounded-xl flex items-center justify-center gap-2 font-semibold text-sm transition-all ${
-                    isGenerating || !prompt.trim() || insufficientCredits || missingPersonalKey
+                    isGenerating || !prompt.trim() || insufficientCredits || serviceUnavailable
                     ? 'bg-neutral-800 text-neutral-500 cursor-not-allowed'
                     : 'bg-white text-black hover:bg-neutral-200 shadow-[0_0_20px_rgba(255,255,255,0.1)] hover:shadow-[0_0_30px_rgba(255,255,255,0.2)]'
                 }`}

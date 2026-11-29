@@ -11,8 +11,7 @@ import GeneratorModal from '@/components/GeneratorModal';
 import RemixModal from '@/components/RemixModal';
 import LoginModal from '@/components/LoginModal';
 import LanguageSwitcher from '@/components/LanguageSwitcher';
-import type { ImageProvider } from '@/utils/image-options';
-import { STANDARD_IMAGE_CREDITS } from '@/utils/image-credits';
+import type { ImageProvider, SiteImageOption } from '@/utils/image-options';
 import { getMyImageProviders } from '@/app/[locale]/settings/api/actions';
 import {
   logoutAction,
@@ -39,10 +38,11 @@ const initialTabData: TabData = {
   initialized: false
 };
 
-export default function Gallery({ initialTemplates, initialUser, initialProviders, showMembershipPreview, localRemixPreview, canEditTemplates }: {
+export default function Gallery({ initialTemplates, initialUser, initialProviders, siteImageOptions, showMembershipPreview, localRemixPreview, canEditTemplates }: {
   initialTemplates: TemplateSummary[] | null;
   initialUser: User | null;
   initialProviders: ImageProvider[];
+  siteImageOptions: SiteImageOption[];
   showMembershipPreview: boolean;
   localRemixPreview: boolean;
   canEditTemplates: boolean;
@@ -317,8 +317,8 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
                 </Link>
 
                 {/* Credits Indicator */}
-                <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${user.credits < STANDARD_IMAGE_CREDITS && user.role !== 'admin' ? 'bg-red-900/20 border-red-800 text-red-400' : 'bg-neutral-800 border-neutral-700 text-yellow-400'}`}>
-                    <Coins size={14} className={user.credits >= STANDARD_IMAGE_CREDITS || user.role === 'admin' ? "fill-yellow-400" : ""} />
+                <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${user.credits <= 0 && user.role !== 'admin' ? 'bg-red-900/20 border-red-800 text-red-400' : 'bg-neutral-800 border-neutral-700 text-yellow-400'}`}>
+                    <Coins size={14} className={user.credits > 0 || user.role === 'admin' ? "fill-yellow-400" : ""} />
                     <span className="text-xs font-bold font-mono">
                         {user.role === 'admin' ? '∞' : user.credits}
                     </span>
@@ -512,7 +512,7 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
 
       {/* Modals */}
       {remixTemplate && !isLoginOpen && (
-        <RemixModal template={remixTemplate} providers={personal?.providers ?? []} loggedIn={Boolean(user)} showMembershipPreview={showMembershipPreview} localPreview={localRemixPreview}
+        <RemixModal template={remixTemplate} providers={personal?.providers ?? []} siteOptions={siteImageOptions} loggedIn={Boolean(user)} showMembershipPreview={showMembershipPreview} localPreview={localRemixPreview}
           siteCredits={user?.role === 'user' ? user.credits : undefined}
           onClose={() => { advancedRequest.current++; setRemixTemplate(null); }} onLogin={() => setIsLoginOpen(true)}
           onAdvanced={canOpenAdvanced ? () => openAdvancedTemplate(remixTemplate) : undefined}
@@ -527,6 +527,8 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
         onSaveTemplate={handleSaveTemplate}
         user={user}
         personalProviders={personal?.providers ?? []}
+        siteOptions={siteImageOptions}
+        localPreview={localRemixPreview}
         showMembershipPreview={showMembershipPreview}
         setUser={setUser}
         onLoginRequest={() => {

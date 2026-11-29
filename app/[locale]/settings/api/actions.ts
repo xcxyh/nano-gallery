@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { createClient } from '@/utils/supabase/server';
 import { getPersonalImageKey, listPersonalImageProviders, removePersonalImageKey, savePersonalImageKey } from '@/utils/personal-image-keys';
-import { isImageProvider, PERSONAL_IMAGE_MODELS } from '@/utils/image-options';
+import { findImageModel, IMAGE_MODELS, isImageProvider } from '@/utils/image-options';
 import { ImageApiError } from '@/utils/image-api-errors';
 import { validImageKey } from '@/utils/image-settings';
 import { testGeminiModel } from '@/utils/gemini-images';
@@ -40,10 +40,12 @@ export async function managePersonalImageKey(provider: unknown, operation: unkno
         const key = typedKey || await getPersonalImageKey(user.id, provider);
         if (!key) return 'noKey';
         if (!validImageKey(key)) return 'invalidKey';
+        const model = form.get('model') ?? IMAGE_MODELS[provider][0].id;
+        if (typeof model !== 'string' || !findImageModel(provider, model)) return 'invalidModel';
         if (provider === 'openai') {
-          await testOpenAIModel(key);
+          await testOpenAIModel(key, model);
         } else {
-          await testGeminiModel({ enabled: true, model: PERSONAL_IMAGE_MODELS.google, apiKey: key });
+          await testGeminiModel({ model, apiKey: key });
         }
         return 'connectionOk';
       }

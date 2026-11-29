@@ -1,16 +1,16 @@
 import { fetch, ProxyAgent } from 'undici';
 import type { GenerationConfig } from '@/types';
-import type { ImageSettings } from '@/utils/image-settings';
+import type { ImageConnection } from '@/utils/image-settings';
 import { ImageApiError } from '@/utils/image-api-errors';
 
 type ImagePart = { data: string; mimeType: string };
 type GeminiPart = { text: string } | { inlineData: ImagePart };
-type GeminiError = { error?: { status?: string; message?: string; details?: { reason?: string }[] } };
+type GeminiError = { error?: { status?: string; message?: string; details?: { reason?: string; violations?: { quotaId?: string }[] }[] } };
 
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const proxy = process.env.GEMINI_HTTP_PROXY ? new ProxyAgent(process.env.GEMINI_HTTP_PROXY) : undefined;
 
-async function requestGemini<T>(settings: ImageSettings, body?: object): Promise<T> {
+async function requestGemini<T>(settings: ImageConnection, body?: object): Promise<T> {
   if (!settings.apiKey) throw new ImageApiError('noKey');
   const url = `${GEMINI_URL}/${encodeURIComponent(settings.model)}${body ? ':generateContent' : ''}`;
   let response;
@@ -37,19 +37,23 @@ async function requestGemini<T>(settings: ImageSettings, body?: object): Promise
     throw new ImageApiError('regionUnavailable');
   }
   if (response.status === 401 || reasons.some(detail => detail.reason === 'API_KEY_INVALID')) throw new ImageApiError('invalidKey');
+  if (response.status === 402 || reasons.some(detail => detail.reason === 'BILLING_DISABLED')) throw new ImageApiError('billing');
   if (response.status === 403) throw new ImageApiError('permission');
   if (response.status === 404) throw new ImageApiError('modelUnavailable');
-  if (response.status === 429) throw new ImageApiError('quota');
+  if (response.status === 429) {
+    const shortWindow = reasons.some(detail => detail.violations?.some(item => /perminute|persecond/i.test(item.quotaId ?? '')));
+    throw new ImageApiError(shortWindow ? 'providerRateLimited' : 'quota');
+  }
   if (response.status >= 500) throw new ImageApiError('network');
   throw new ImageApiError('generationFailed');
 }
 
-export async function testGeminiModel(settings: ImageSettings) {
+export async function testGeminiModel(settings: ImageConnection) {
   const model = await requestGemini<{ supportedGenerationMethods?: string[] }>(settings);
   if (!model.supportedGenerationMethods?.includes('generateContent')) throw new ImageApiError('modelUnavailable');
 }
 
-export async function generateGeminiImage(settings: ImageSettings, config: GenerationConfig, parts: GeminiPart[]) {
+export async function generateGeminiImage(settings: ImageConnection, config: GenerationConfig, parts: GeminiPart[]) {
   const result = await requestGemini<{
     candidates?: { content?: { parts?: { inlineData?: ImagePart; thought?: boolean }[] } }[];
   }>(settings, {

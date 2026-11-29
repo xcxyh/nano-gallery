@@ -6,10 +6,9 @@ import { useLocale, useTranslations } from 'next-intl';
 import { ArrowRight, Crown, ImagePlus, RefreshCw, Sparkles, X } from 'lucide-react';
 import { generateRemixAction } from '@/app/actions';
 import GalleryImage from '@/components/GalleryImage';
-import SelectControl from '@/components/SelectControl';
+import ImageServicePicker, { useImageService } from '@/components/ImageServicePicker';
 import type { GenerationConfig, TemplateSummary } from '@/types';
-import { IMAGE_ASPECT_RATIOS, IMAGE_SIZES, type ImageProvider, type ImageSource } from '@/utils/image-options';
-import { IMAGE_CREDITS } from '@/utils/image-credits';
+import { IMAGE_ASPECT_RATIOS, type ImageProvider, type SiteImageOption } from '@/utils/image-options';
 import { openAIImageSize } from '@/utils/openai-image-sizes';
 import { REMIX_CHANGES_LIMIT } from '@/utils/remix-recipe';
 
@@ -18,9 +17,10 @@ const outputOption = 'min-h-10 rounded-lg border border-neutral-800 bg-neutral-9
 const optionalBadge = 'rounded border border-neutral-700 px-1.5 py-0.5 text-xs font-normal text-neutral-400';
 const requiredBadge = 'rounded border border-yellow-400/40 px-1.5 py-0.5 text-xs font-medium text-yellow-200';
 
-export default function RemixModal({ template, providers, loggedIn, siteCredits, showMembershipPreview, localPreview = false, onClose, onLogin, onAdvanced, membershipHref, onCredits }: {
+export default function RemixModal({ template, providers, siteOptions, loggedIn, siteCredits, showMembershipPreview, localPreview = false, onClose, onLogin, onAdvanced, membershipHref, onCredits }: {
   template: TemplateSummary;
   providers: ImageProvider[];
+  siteOptions: SiteImageOption[];
   loggedIn: boolean;
   siteCredits?: number;
   showMembershipPreview?: boolean;
@@ -43,16 +43,19 @@ export default function RemixModal({ template, providers, loggedIn, siteCredits,
   const [file, setFile] = useState<File | null>(null);
   const [changes, setChanges] = useState('');
   const [preview, setPreview] = useState('');
-  const [source, setSource] = useState<ImageSource>(providers[0] ?? 'site');
-  const [output, setOutput] = useState<RemixOutput>({ aspectRatio: template.aspectRatio, imageSize: '1K' });
+  const picker = useImageService(siteOptions, providers);
+  const [requestedOutput, setOutput] = useState<RemixOutput>({ aspectRatio: template.aspectRatio, imageSize: '1K' });
+  const output = { ...requestedOutput, imageSize: picker.sizes.includes(requestedOutput.imageSize)
+    ? requestedOutput.imageSize : picker.sizes[0] ?? '1K' };
   const [result, setResult] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [localChecked, setLocalChecked] = useState(false);
   const [insufficientCredits, setInsufficientCredits] = useState(false);
-  const cost = IMAGE_CREDITS[output.imageSize];
-  const showSiteCost = source === 'site' && (!loggedIn || siteCredits !== undefined);
-  const shortOnCredits = source === 'site' && siteCredits !== undefined && siteCredits < cost;
+  const cost = picker.model?.credits[output.imageSize] ?? 0;
+  const usingSite = picker.selection.source === 'site';
+  const showSiteCost = usingSite && picker.ready && (!loggedIn || siteCredits !== undefined);
+  const shortOnCredits = usingSite && siteCredits !== undefined && siteCredits < cost;
   const description = changes.trim();
   const ready = requiresSubject ? Boolean(file) : Boolean(description || file);
   const originalLabel = t(template.remixInput === 'text' ? 'originalPrompt' : 'originalTemplate');
@@ -91,7 +94,7 @@ export default function RemixModal({ template, providers, loggedIn, siteCredits,
   }
 
   async function generate() {
-    if (!ready || busy || (!localPreview && shortOnCredits)) return;
+    if (!ready || !picker.ready || busy || (!localPreview && shortOnCredits)) return;
     if (localPreview) {
       setLocalChecked(true);
       return;
@@ -103,11 +106,13 @@ export default function RemixModal({ template, providers, loggedIn, siteCredits,
       const form = new FormData();
       if (description) form.set('changes', description);
       if (file) form.set('subject', file);
-      const outcome = await generateRemixAction(template.id, form, source, output);
+      const outcome = await generateRemixAction(template.id, form, picker.selection, output);
       const url = outcome.images?.[0]?.url;
       if (!outcome.success || !url) {
         setInsufficientCredits(outcome.errorCode === 'insufficientCredits');
-        setError(outcome.errorCode ? errors(outcome.errorCode) : errors('generationFailed'));
+        const code = outcome.errorCode ?? 'generationFailed';
+        const personal = !usingSite && (code === 'invalidKey' || code === 'permission' || code === 'modelUnavailable');
+        setError(personal ? api(code) : errors(code));
         return;
       }
       if (typeof outcome.remainingCredits === 'number') onCredits?.(outcome.remainingCredits);
@@ -187,6 +192,9 @@ export default function RemixModal({ template, providers, loggedIn, siteCredits,
                   <legend className="mb-2 text-xs font-medium text-yellow-200">{t(requiresSubject ? 'requiredSubjectRule' : 'inputRequirement')}</legend>
                   {textFirst ? <>{textInput}{imageInput}</> : <>{imageInput}{textInput}</>}
                 </fieldset>
+                <ImageServicePicker picker={picker} disabled={busy} onChange={() => {
+                  setLocalChecked(false); setInsufficientCredits(false); setError('');
+                }} />
                 <div className="space-y-3 border-y border-neutral-800 py-3">
                   <p className="text-xs text-neutral-400">{t('outputDefaults')}</p>
                   <fieldset disabled={busy}>
@@ -201,29 +209,19 @@ export default function RemixModal({ template, providers, loggedIn, siteCredits,
                   <fieldset disabled={busy}>
                     <legend className="mb-2 text-xs font-medium text-neutral-300">{t('quality')}</legend>
                     <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
-                      {IMAGE_SIZES.map(size => (
+                      {picker.sizes.map(size => (
                         <button key={size} type="button" aria-pressed={output.imageSize === size}
                           className={outputOption} onClick={() => updateOutput({ imageSize: size })}>{size}</button>
                       ))}
                     </div>
-                    {source === 'openai' && <p className="mt-2 text-xs text-neutral-400">
+                    {picker.selection.provider === 'openai' && <p className="mt-2 text-xs text-neutral-400">
                       {openAIImageSize(output.imageSize, output.aspectRatio).replace('x', ' × ')} px
                     </p>}
                   </fieldset>
                 </div>
-                <div className="space-y-2">
-                  <label className="block space-y-1.5 text-sm">
-                    <span className="text-neutral-300">{api('apiSource')}</span>
-                    <SelectControl value={source} disabled={busy} onChange={event => { setSource(event.target.value as ImageSource); setInsufficientCredits(false); setError(''); }}>
-                      <option value="site">{api('site')}</option>
-                      {providers.map(provider => <option key={provider} value={provider}>{api(provider)}</option>)}
-                    </SelectControl>
-                  </label>
-                  {source !== 'site' && <p className="text-xs text-neutral-400">{api('personalBilling')}</p>}
-                  {localPreview && <p className="text-xs leading-5 text-neutral-400">{t('localPreviewHint')}</p>}
-                </div>
+                {localPreview && <p className="text-xs leading-5 text-neutral-400">{t('localPreviewHint')}</p>}
                 {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
-                <button type="button" disabled={!ready || busy || (!localPreview && shortOnCredits)} onClick={generate}
+                <button type="button" disabled={!ready || !picker.ready || busy || (!localPreview && shortOnCredits)} onClick={generate}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-yellow-400 px-4 py-3 font-semibold text-neutral-950 hover:bg-yellow-300 disabled:opacity-45">
                   {busy ? <RefreshCw size={16} className="animate-spin" /> : <Sparkles size={16} />}
                   {!localPreview && shortOnCredits ? errors('insufficientCredits')

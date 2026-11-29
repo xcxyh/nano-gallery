@@ -3,11 +3,9 @@ import { fetch, FormData, ProxyAgent } from 'undici';
 import sharp from 'sharp';
 import type { GenerationConfig } from '@/types';
 import { ImageApiError } from '@/utils/image-api-errors';
-import { PERSONAL_IMAGE_MODELS } from '@/utils/image-options';
 import { openAIImageSize } from '@/utils/openai-image-sizes';
 
 const url = 'https://api.openai.com/v1';
-const model = PERSONAL_IMAGE_MODELS.openai;
 const proxy = process.env.OPENAI_HTTP_PROXY ? new ProxyAgent(process.env.OPENAI_HTTP_PROXY) : undefined;
 
 async function requestOpenAI<T>(apiKey: string, path: string, body?: FormData | string): Promise<T> {
@@ -31,15 +29,16 @@ async function requestOpenAI<T>(apiKey: string, path: string, body?: FormData | 
   const payload = await response.json().catch(() => null);
   if (response.ok && payload) return payload as T;
   if (response.status === 401) throw new ImageApiError('invalidKey');
+  if (response.status === 402 || ['insufficient_quota', 'billing_hard_limit_reached'].includes(payload?.error?.code)) throw new ImageApiError('billing');
   if (response.status === 403) throw new ImageApiError('permission');
   if (response.status === 404) throw new ImageApiError('modelUnavailable');
-  if (response.status === 429) throw new ImageApiError('quota');
+  if (response.status === 429) throw new ImageApiError('providerRateLimited');
   if (response.status >= 500) throw new ImageApiError('network');
   throw new ImageApiError('generationFailed');
 }
 
-export async function testOpenAIModel(apiKey: string) {
-  const result = await requestOpenAI<{ id?: string }>(apiKey, '/models/' + model);
+export async function testOpenAIModel(apiKey: string, model: string) {
+  const result = await requestOpenAI<{ id?: string }>(apiKey, '/models/' + encodeURIComponent(model));
   if (result.id !== model) throw new ImageApiError('modelUnavailable');
 }
 
@@ -55,7 +54,7 @@ async function normalizeReference(image: ImageInput) {
   return new Blob([new Uint8Array(png)], { type: 'image/png' });
 }
 
-export async function prepareOpenAIImageRequest(userId: string, prompt: string, config: GenerationConfig, references: ImageInput[]) {
+export async function prepareOpenAIImageRequest(model: string, userId: string, prompt: string, config: GenerationConfig, references: ImageInput[]) {
   if (references.length > 16) throw new ImageApiError('invalidReferences');
 
   const params = {

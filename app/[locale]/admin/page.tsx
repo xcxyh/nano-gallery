@@ -5,7 +5,8 @@ import { ArrowLeft, Images, KeyRound, Search } from 'lucide-react';
 import { AdminImageConnection, AdminModeration } from '@/components/AdminControls';
 import GalleryImage from '@/components/GalleryImage';
 import { isGalleryAdmin } from '@/utils/admin';
-import { getImageSettings } from '@/utils/image-settings';
+import { getImageSettings, listDefaultSiteImageProviders } from '@/utils/image-settings';
+import { IMAGE_MODELS, IMAGE_PROVIDERS } from '@/utils/image-options';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 
 const views = ['all', 'pending', 'published', 'private', 'rejected'] as const;
@@ -134,11 +135,19 @@ export default async function AdminPage({ params: { locale }, searchParams }: Pr
 }
 
 async function ImageConnectionPanel() {
-  try {
-    const settings = await getImageSettings();
-    return <AdminImageConnection model={settings.model} enabled={settings.enabled} hasKey={Boolean(settings.apiKey)} />;
-  } catch {
-    const t = await getTranslations('admin');
-    return <p role="alert" className="text-sm text-red-300">{t('error')}</p>;
-  }
+  const [connections, administratorProviders] = await Promise.all([
+    Promise.all(IMAGE_PROVIDERS.map(async provider => ({
+      provider, settings: await getImageSettings(provider).catch(() => null),
+    }))),
+    listDefaultSiteImageProviders().catch(() => []),
+  ]);
+  return (
+    <div className="grid items-start gap-5 lg:grid-cols-2">
+      {connections.map(({ provider, settings }) => <AdminImageConnection key={provider} provider={provider}
+        model={settings?.model ?? IMAGE_MODELS[provider][0].id}
+        models={settings?.models ?? IMAGE_MODELS[provider].map(option => option.id)}
+        enabled={settings?.enabled ?? false} hasOverride={Boolean(settings?.apiKey)}
+        hasAdministratorKey={administratorProviders.includes(provider)} hasConfigError={!settings} />)}
+    </div>
+  );
 }

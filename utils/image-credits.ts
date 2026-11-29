@@ -8,7 +8,3 @@ export const IMAGE_CREDITS: Record<ImageSize, number> = {
   '4K': 27,
 };
 export const DEFAULT_USER_CREDITS = 3 * STANDARD_IMAGE_CREDITS;
-
-export function imageCreditCost(size: unknown): number | undefined {
-  if (size === '1K' || size === '2K' || size === '4K') return IMAGE_CREDITS[size];
-}

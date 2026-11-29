@@ -9,12 +9,12 @@ import { TEMPLATE_SUMMARY_FIELDS, toTemplateSummary, listPublicTemplates, PUBLIC
 import { validateEmail, normalizeEmail, extractUsernameFromEmail } from "@/utils/username";
 import { ensureUserProfile, findAuthUserByEmail, getProvidersForUser, toAppUser } from "@/utils/auth";
 
-import { getImageSettings } from '@/utils/image-settings';
+import { getImageSettings, getSiteImageKey } from '@/utils/image-settings';
 import { generateGeminiImage } from '@/utils/gemini-images';
 import { generateOpenAIImage, prepareOpenAIImageRequest } from '@/utils/openai-images';
 import { ImageApiError, type ImageApiFailure } from '@/utils/image-api-errors';
-import { isImageAspectRatio, isImageProvider, PERSONAL_IMAGE_MODELS, type ImageSource } from '@/utils/image-options';
-import { DEFAULT_USER_CREDITS, imageCreditCost } from '@/utils/image-credits';
+import { findImageModel, IMAGE_MODELS, IMAGE_SIZES, isImageAspectRatio, isImageProvider, isImageSelection, type ImageSelection, type ImageSource } from '@/utils/image-options';
+import { DEFAULT_USER_CREDITS } from '@/utils/image-credits';
 import { prepareRemix, REMIX_WORKS_BUCKET } from '@/utils/remix-generation';
 import { viewerCanEditTemplates } from '@/utils/template-membership';
 import { templateReferencePaths } from '@/utils/template-reference-paths';
@@ -258,10 +258,11 @@ export async function generateImageAction(config: GenerationConfig) {
   return generateImage(config);
 }
 
-export async function generateRemixAction(id: string, input: FormData, source: ImageSource, output?: Pick<GenerationConfig, 'aspectRatio' | 'imageSize'>): Promise<ImageGenerationResult> {
+export async function generateRemixAction(id: string, input: FormData, selection: ImageSource | ImageSelection, output?: Pick<GenerationConfig, 'aspectRatio' | 'imageSize'>): Promise<ImageGenerationResult> {
   if (!(input instanceof FormData)) return { success: false, errorCode: 'remixUnavailable' };
+  const routing = typeof selection === 'string' ? { source: selection } : { imageSelection: selection };
   return generateImage({
-    prompt: '', source,
+    prompt: '', ...routing,
     aspectRatio: output === undefined ? '1:1' : output?.aspectRatio,
     imageSize: output === undefined ? '1K' : output?.imageSize,
   }, { id, input, useTemplateRatio: output === undefined });
@@ -284,30 +285,36 @@ async function generateImage(config: GenerationConfig, remix?: { id: string; inp
     .select('credits,role').eq('id', user.id).single();
   if (!profile) return { success: false, error: 'Profile not found' };
 
-  const costPerImage = imageCreditCost(config?.imageSize);
   const imageCount = config?.imageCount ?? 1;
   const prompt = typeof config?.prompt === 'string' ? config.prompt.trim() : '';
-  const source = config?.source ?? 'site';
-  if ((!prompt && !remix) || !costPerImage || !isImageAspectRatio(config.aspectRatio) ||
-    (source !== 'site' && !isImageProvider(source)) ||
+  const selection = config?.imageSelection;
+  const legacySource = config?.source ?? 'site';
+  if (selection !== undefined && !isImageSelection(selection)) return { success: false, errorCode: 'modelUnavailable' };
+  if ((!prompt && !remix) || !isImageAspectRatio(config?.aspectRatio) ||
+    (legacySource !== 'site' && !isImageProvider(legacySource)) ||
     !Number.isInteger(imageCount) || imageCount < 1 || imageCount > 3) {
     return { success: false, errorCode: 'generationFailed' };
   }
 
+  const source = selection?.source ?? (legacySource === 'site' ? 'site' : 'personal');
+  const provider = selection?.provider ?? (legacySource === 'site' ? 'google' : legacySource);
   const isAdmin = profile.role === 'admin';
   const chargeCredits = source === 'site' && !isAdmin;
-  if (chargeCredits && profile.credits < costPerImage * imageCount) {
-    return { success: false, errorCode: 'insufficientCredits' };
-  }
 
   let reservation: string | null = null;
   let generationRequest: string | null = null;
   try {
-    const settings = source === 'site'
-      ? await getImageSettings()
-      : { enabled: true, model: PERSONAL_IMAGE_MODELS[source], apiKey: await getPersonalImageKey(user.id, source) };
-    if (!settings.enabled) throw new ImageApiError('disabled');
-    if (!settings.apiKey) throw new ImageApiError(source === 'site' ? 'noKey' : 'personalKeyMissing');
+    const site = source === 'site' ? await getImageSettings(provider).catch(() => { throw new ImageApiError('providerUnavailable'); }) : null;
+    if (site && !site.enabled) throw new ImageApiError('disabled');
+    const model = findImageModel(provider, selection?.model ?? site?.model ?? IMAGE_MODELS[provider][0].id);
+    if (!model || (site && !site.models.includes(model.id))) throw new ImageApiError('modelUnavailable');
+    const costPerImage = IMAGE_SIZES.includes(config.imageSize) ? model.credits[config.imageSize] : undefined;
+    if (!costPerImage) throw new ImageApiError('unsupportedImageSize');
+    if (chargeCredits && profile.credits < costPerImage * imageCount) throw new ImageApiError('insufficientCredits');
+    const apiKey = site
+      ? await getSiteImageKey(provider, site.apiKey).catch(() => { throw new ImageApiError('providerUnavailable'); })
+      : await getPersonalImageKey(user.id, provider);
+    if (!apiKey) throw new ImageApiError(source === 'site' ? 'noKey' : 'personalKeyMissing');
 
     if (!isAdmin) {
       generationRequest = randomUUID();
@@ -336,7 +343,7 @@ async function generateImage(config: GenerationConfig, remix?: { id: string; inp
       throw new ImageApiError('invalidReferences');
     });
     const references = originals.map(image => parseReferenceImage(image)!);
-    const openAIRequest = source === 'openai' ? await prepareOpenAIImageRequest(user.id, text, setup, references) : null;
+    const openAIRequest = provider === 'openai' ? await prepareOpenAIImageRequest(model.id, user.id, text, setup, references) : null;
     const parts = [{ text }, ...references.map(inlineData => ({ inlineData }))];
 
     if (chargeCredits) {
@@ -354,8 +361,8 @@ async function generateImage(config: GenerationConfig, remix?: { id: string; inp
     const storage = supabaseAdmin.storage.from(prepared ? REMIX_WORKS_BUCKET : 'images');
     const attempts = await Promise.allSettled(Array.from({ length: imageCount }, async () => {
       const image = openAIRequest
-        ? await generateOpenAIImage(settings.apiKey, openAIRequest)
-        : await generateGeminiImage(settings, setup, parts);
+        ? await generateOpenAIImage(apiKey, openAIRequest)
+        : await generateGeminiImage({ model: model.id, apiKey }, setup, parts);
       const extension = image.mimeType === 'image/jpeg' ? 'jpg' : image.mimeType.split('/')[1];
       const id = randomUUID();
       const file = user.id + '/' + id + '.' + extension;

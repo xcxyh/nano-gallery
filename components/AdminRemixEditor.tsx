@@ -6,14 +6,15 @@ import { useRouter } from 'next/navigation';
 import { saveRemixRecipe } from '@/app/[locale]/admin/templates/[id]/remix/actions';
 import RemixModal from '@/components/RemixModal';
 import type { TemplateSummary } from '@/types';
-import type { ImageProvider } from '@/utils/image-options';
+import type { ImageProvider, SiteImageOption } from '@/utils/image-options';
 import { REMIX_SUBJECTS, type RemixRecipe } from '@/utils/remix-recipe';
 import { templateReferencePaths } from '@/utils/template-reference-paths';
 
-export default function AdminRemixEditor({ template, recipe, providers, coverAvailable }: {
+export default function AdminRemixEditor({ template, recipe, providers, siteOptions, coverAvailable }: {
   template: TemplateSummary;
   recipe: RemixRecipe | null;
   providers: ImageProvider[];
+  siteOptions: SiteImageOption[];
   coverAvailable: boolean;
 }) {
   const t = useTranslations('remix');
@@ -91,7 +92,7 @@ export default function AdminRemixEditor({ template, recipe, providers, coverAva
         </fieldset>
         {notice && <p role="status" className={notice === 'savedRecipe' ? 'text-sm text-emerald-300' : 'text-sm text-red-300'}>{t(notice)}</p>}
       </form>
-      {preview && recipe && <RemixModal template={{ ...template, remixInput: 'image', remixSubject: recipe.subject }} providers={providers}
+      {preview && recipe && <RemixModal template={{ ...template, remixInput: 'image', remixSubject: recipe.subject }} providers={providers} siteOptions={siteOptions}
         loggedIn onClose={() => setPreview(false)} />}
     </>
   );

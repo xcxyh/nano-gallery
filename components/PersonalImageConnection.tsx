@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation';
 import { useTranslations } from 'next-intl';
 import GeminiKeyLinks from '@/components/GeminiKeyLinks';
 import { managePersonalImageKey } from '@/app/[locale]/settings/api/actions';
-import { PERSONAL_IMAGE_MODELS, type ImageProvider } from '@/utils/image-options';
+import { IMAGE_MODELS, type ImageProvider } from '@/utils/image-options';
+import SelectControl from '@/components/SelectControl';
 
 const control = 'min-h-10 rounded-lg border border-neutral-700 px-3 text-sm font-medium hover:border-neutral-500 hover:bg-neutral-800 focus-visible:outline focus-visible:outline-yellow-400 disabled:opacity-50';
 
@@ -46,7 +47,6 @@ export default function PersonalImageConnection({ provider, configured }: {
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">{t(provider)}</h2>
-          <p className="mt-1 break-all font-mono text-xs text-neutral-400">{PERSONAL_IMAGE_MODELS[provider]}</p>
         </div>
         <span className={'rounded-full border px-2.5 py-1 text-xs ' + (configured ? 'border-emerald-900 text-emerald-300' : 'border-neutral-700 text-neutral-400')}>
           {t(configured ? 'configured' : 'unconfigured')}
@@ -57,6 +57,12 @@ export default function PersonalImageConnection({ provider, configured }: {
           className="mb-4 inline-flex text-sm text-yellow-300 underline-offset-4 hover:underline">{t('openaiKeyLink')}</a>
       )}
       <fieldset disabled={Boolean(pending)} className="space-y-4">
+        <label className="block space-y-1.5 text-sm text-neutral-300">
+          <span>{t('testImageModel')}</span>
+          <SelectControl name="model" defaultValue={IMAGE_MODELS[provider][0].id} onChange={() => setStatus('')}>
+            {IMAGE_MODELS[provider].map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+          </SelectControl>
+        </label>
         <label className="block space-y-2 text-sm text-neutral-300">
           <span>{t('key')}</span>
           <input ref={input} name="apiKey" type="password" maxLength={256} autoComplete="new-password"
