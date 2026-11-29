@@ -54,6 +54,13 @@ export default function AdminRemixEditor({ template, recipe, providers, coverAva
             <textarea name="instructions" required maxLength={3000} rows={5} defaultValue={recipe?.instructions}
               className="w-full rounded-lg border border-neutral-700 bg-neutral-950 p-3 text-sm" />
           </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" name="requiresSubject" defaultChecked={template.remixRequiresSubject} className="mt-1 accent-yellow-400" />
+            <span>
+              {t('requireSubjectUpload')}
+              <span className="mt-1 block text-xs text-neutral-400">{t('requireSubjectUploadHint')}</span>
+            </span>
+          </label>
           {coverAvailable && <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" name="useCover" defaultChecked={recipe?.useCover ?? true} className="accent-yellow-400" />
             {t('useCover')}
@@ -84,7 +91,7 @@ export default function AdminRemixEditor({ template, recipe, providers, coverAva
         </fieldset>
         {notice && <p role="status" className={notice === 'savedRecipe' ? 'text-sm text-emerald-300' : 'text-sm text-red-300'}>{t(notice)}</p>}
       </form>
-      {preview && recipe && <RemixModal template={{ ...template, remixSubject: recipe.subject }} providers={providers}
+      {preview && recipe && <RemixModal template={{ ...template, remixInput: 'image', remixSubject: recipe.subject }} providers={providers}
         loggedIn onClose={() => setPreview(false)} />}
     </>
   );

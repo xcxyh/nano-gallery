@@ -13,7 +13,7 @@ const anonymous = createClient(supabaseUrl, process.env.NEXT_PUBLIC_SUPABASE_ANO
 export const PUBLIC_GALLERY_TAG = 'public-gallery';
 export const GALLERY_PAGE_SIZE = 20;
 
-export const TEMPLATE_SUMMARY_FIELDS = 'id, title, aspect_ratio, image_url, author, owner_id, is_published, status, remix_subject';
+export const TEMPLATE_SUMMARY_FIELDS = 'id, title, aspect_ratio, image_url, author, owner_id, is_published, status, remix_subject, remix_input, remix_requires_subject';
 
 export function toTemplateSummary(row: {
   id: string | number;
@@ -26,6 +26,8 @@ export function toTemplateSummary(row: {
   status: Template['status'];
   reference_count?: number;
   remix_subject?: unknown;
+  remix_input?: unknown;
+  remix_requires_subject?: boolean;
 }): TemplateSummary {
   return {
     id: row.id.toString(),
@@ -33,6 +35,8 @@ export function toTemplateSummary(row: {
     aspectRatio: row.aspect_ratio,
     imageUrl: row.image_url,
     referenceCount: row.reference_count ?? 0,
+    remixInput: row.remix_input === 'text' ? 'text' : 'image',
+    remixRequiresSubject: row.remix_requires_subject === true,
     remixSubject: isRemixSubject(row.remix_subject) ? row.remix_subject : inferRemixSubject(row.title),
     author: row.author,
     ownerId: row.owner_id,
@@ -53,7 +57,7 @@ export async function listPublicTemplates(page = 1, limit = GALLERY_PAGE_SIZE, s
   return data.map(toTemplateSummary);
 }
 
-export const getGalleryFirstPage = unstable_cache(() => listPublicTemplates(), ['gallery-first-page-summary'], {
+export const getGalleryFirstPage = unstable_cache(() => listPublicTemplates(), ['gallery-first-page-remix-requirements'], {
   tags: [PUBLIC_GALLERY_TAG],
   revalidate: 30,
 });

@@ -258,21 +258,24 @@ export async function generateImageAction(config: GenerationConfig) {
   return generateImage(config);
 }
 
-export async function generateRemixAction(id: string, subject: FormData, source: ImageSource, output?: Pick<GenerationConfig, 'aspectRatio' | 'imageSize'>) {
+export async function generateRemixAction(id: string, input: FormData, source: ImageSource, output?: Pick<GenerationConfig, 'aspectRatio' | 'imageSize'>): Promise<ImageGenerationResult> {
+  if (!(input instanceof FormData)) return { success: false, errorCode: 'remixUnavailable' };
   return generateImage({
     prompt: '', source,
     aspectRatio: output === undefined ? '1:1' : output?.aspectRatio,
     imageSize: output === undefined ? '1K' : output?.imageSize,
-  }, { id, subject, useTemplateRatio: output === undefined });
+  }, { id, input, useTemplateRatio: output === undefined });
 }
 
-async function generateImage(config: GenerationConfig, remix?: { id: string; subject: FormData; useTemplateRatio: boolean }): Promise<{
+type ImageGenerationResult = {
   success: boolean;
   images?: { url: string }[];
   error?: string;
   errorCode?: ImageApiFailure;
   remainingCredits?: number;
-}> {
+};
+
+async function generateImage(config: GenerationConfig, remix?: { id: string; input: FormData; useTemplateRatio: boolean }): Promise<ImageGenerationResult> {
   const client = await createClient();
   const { data: { user } } = await client.auth.getUser();
   if (!user) return { success: false, error: 'Unauthorized' };
@@ -322,11 +325,11 @@ async function generateImage(config: GenerationConfig, remix?: { id: string; sub
     }
 
     const prepared = remix
-      ? await prepareRemix(client, remix.id, remix.subject.get('subject'), isAdmin)
+      ? await prepareRemix(client, remix.id, remix.input, isAdmin)
       : null;
     const setup = prepared && remix?.useTemplateRatio ? { ...config, aspectRatio: prepared.aspectRatio } : config;
     const reframe = prepared && setup.aspectRatio !== prepared.aspectRatio
-      ? '\nReframe the composition for a ' + setup.aspectRatio + ' output. Keep the main subject and key scene elements.' : '';
+      ? '\nReframe the final composition for a ' + setup.aspectRatio + ' output. Keep the main subject and key scene elements of the requested result.' : '';
     const text = (prepared?.prompt ?? prompt) + reframe;
     const selected = config.referenceImages?.length ? config.referenceImages : (config.referenceImage ? [config.referenceImage] : []);
     const originals = prepared?.referenceImages ?? await resolveTemplateReferences(client, selected).catch(() => {

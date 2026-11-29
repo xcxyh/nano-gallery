@@ -1,5 +1,5 @@
 import type { ImageSource } from '@/utils/image-options';
-import type { RemixSubject } from '@/utils/remix-recipe';
+import type { RemixInput, RemixSubject } from '@/utils/remix-recipe';
 
 export interface User {
   id: string;
@@ -25,6 +25,8 @@ export interface Template {
 
 export type TemplateSummary = Omit<Template, 'prompt' | 'referenceImage' | 'referenceImages'> & {
   referenceCount: number;
+  remixInput: RemixInput;
+  remixRequiresSubject: boolean;
   remixSubject?: RemixSubject;
 };
 

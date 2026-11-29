@@ -1,5 +1,7 @@
 export const REMIX_SUBJECTS = ['person', 'product', 'pet', 'subject'] as const;
 export type RemixSubject = typeof REMIX_SUBJECTS[number];
+export type RemixInput = 'text' | 'image';
+export const REMIX_CHANGES_LIMIT = 2000;
 
 export type RemixRecipe = {
   enabled: boolean;

@@ -10,6 +10,7 @@ import { IMAGE_ASPECT_RATIOS, IMAGE_SIZES, PERSONAL_IMAGE_MODELS, type ImageProv
 import { IMAGE_CREDITS } from '@/utils/image-credits';
 import { openAIImageSize } from '@/utils/openai-image-sizes';
 import GalleryImage from '@/components/GalleryImage';
+import SelectControl from '@/components/SelectControl';
 
 interface GeneratorModalProps {
   isOpen: boolean;
@@ -466,9 +467,8 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
                   <label htmlFor="image-api-source" className="text-sm font-medium text-neutral-300">{tApi('apiSource')}</label>
                   <Link href={'/' + locale + '/settings/api'} target="_blank" rel="noreferrer" className="text-xs text-yellow-300 underline-offset-4 hover:underline">{tApi('title')}</Link>
                 </div>
-                <select id="image-api-source" value={source} disabled={isGenerating}
-                  onChange={e => { setSource(e.target.value as ImageSource); setError(null); }}
-                  className="w-full rounded-lg border border-neutral-800 bg-neutral-900 p-2.5 text-sm text-white focus:border-yellow-400 focus:outline-none">
+                <SelectControl id="image-api-source" value={source} disabled={isGenerating}
+                  onChange={e => { setSource(e.target.value as ImageSource); setError(null); }}>
                   <option value="site">{tApi('site')}</option>
                   {(Object.keys(PERSONAL_IMAGE_MODELS) as ImageProvider[]).map(provider => {
                     const configured = personalProviders.includes(provider);
@@ -478,7 +478,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
                       </option>
                     );
                   })}
-                </select>
+                </SelectControl>
                 {!usingSite && <p className="text-xs text-neutral-400">{tApi('personalBilling')}</p>}
               </div>
             )}

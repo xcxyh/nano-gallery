@@ -3,7 +3,7 @@
 2026-10-25 已将本地 Next.js 项目部署到阿里云，域名为 https://nano-gallery.vnipanda.xyz/ 。
 
 - SSH：`root@47.113.195.7`；使用已有 SSH 密钥，不在仓库保存密钥。
-- 发布目录：`/opt/nano-gallery/releases/20261130-gallery-membership-credits`
+- 发布目录：`/opt/nano-gallery/releases/20261130-gallery-remix-inputs`
 - 当前版本：`/opt/nano-gallery/current` 符号链接。
 - 应用：`nano-gallery.service`，www 用户运行，仅监听 `127.0.0.1:3020`，已开启开机自启和失败重启。
 - Nginx：`/www/server/panel/vhost/nginx/nano-gallery.vnipanda.xyz.conf`
@@ -14,6 +14,8 @@
 ## 发布更新
 
 结构化「做同款」使用 [Remix 迁移](../supabase/migrations/20261129_add_structured_remix.sql)。管理员可在模板管理中配置主体、底图及固定参考图。迁移给三个既有模板建立草稿，验收出图后在后台启用。生成作品存入私有 `remix-works`，由作品路由核对归属，用户确认发布时复制成品进入原有审核流程。主体原图只参与生图请求。
+
+上线文字改造前先应用[输入方式迁移](../supabase/migrations/20261130_add_remix_inputs.sql)。公开列表使用 `remix_input` 决定把哪个输入排在前面。一般模板可提交文字、参考图或两者，依赖原图的模板按 `remix_requires_subject` 要求上传。管理员可在「配置做同款」中调整。服务端将用户输入与模板风格和固定参考图组合后发给模型。
 
 发布会员版「高级编辑」时，需将新版应用和[会员权限迁移](../supabase/migrations/20261130_lock_template_advanced_editing.sql)一同切换。旧版画廊仍查询提示词字段，应用迁移后需运行新版。现有管理员可打开高级编辑，其他账号由服务端通过 `gallery_memberships.valid_until` 判定。订阅意向页不会创建会员记录。
 

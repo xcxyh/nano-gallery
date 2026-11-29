@@ -25,7 +25,10 @@ export async function saveRemixRecipe(id: string, form: FormData) {
   if (!data || (recipe.useCover && (!data.image_url || !galleryMediaSource(data.image_url))) ||
       recipe.fixedReferences.some(index => index >= data.reference_count)) return 'invalidRecipe';
 
-  const { error } = await supabaseAdmin.from('templates').update({ remix_recipe: recipe }).eq('id', id);
+  const { error } = await supabaseAdmin.from('templates').update({
+    remix_recipe: recipe,
+    remix_requires_subject: form.get('requiresSubject') === 'on',
+  }).eq('id', id);
   if (error) return 'generationFailed';
   revalidateTag(PUBLIC_GALLERY_TAG);
   revalidatePath('/[locale]/admin/templates/[id]/remix','page');
