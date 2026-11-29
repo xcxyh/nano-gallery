@@ -23,7 +23,7 @@ export interface Template {
   status?: 'pending' | 'approved' | 'rejected';
 }
 
-export type TemplateSummary = Omit<Template, 'referenceImage' | 'referenceImages'> & {
+export type TemplateSummary = Omit<Template, 'prompt' | 'referenceImage' | 'referenceImages'> & {
   referenceCount: number;
   remixSubject?: RemixSubject;
 };

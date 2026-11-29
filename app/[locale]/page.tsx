@@ -1,14 +1,21 @@
 import Gallery from '@/components/Gallery';
 import { getSessionAction } from '@/app/actions';
-import { getGalleryFirstPage } from '@/utils/gallery-templates';
+import { getGalleryFirstPage, listPublicTemplates } from '@/utils/gallery-templates';
 import { listPersonalImageProviders } from '@/utils/personal-image-keys';
+import { subscriptionPreviewEnabled } from '@/utils/subscription-preview';
+import { hasTemplateMembership } from '@/utils/template-membership';
 
 export default async function Home() {
+  const localRemixPreview = process.env.NODE_ENV === 'development' && process.env.GALLERY_LOCAL_PREVIEW === '1';
   const [templates, user] = await Promise.all([
-    getGalleryFirstPage().catch(() => null),
+    (localRemixPreview ? listPublicTemplates() : getGalleryFirstPage()).catch(() => null),
     getSessionAction(),
   ]);
-  const providers = user ? await listPersonalImageProviders(user.id).catch(() => []) : [];
+  const [providers, canEditTemplates] = user ? await Promise.all([
+    listPersonalImageProviders(user.id).catch(() => []),
+    hasTemplateMembership(user.id, user.role).catch(() => false),
+  ]) : [[], false] as const;
 
-  return <Gallery initialTemplates={templates} initialUser={user} initialProviders={providers} />;
+  return <Gallery initialTemplates={templates} initialUser={user} initialProviders={[...providers]} canEditTemplates={canEditTemplates} showMembershipPreview={subscriptionPreviewEnabled()}
+    localRemixPreview={localRemixPreview} />;
 }

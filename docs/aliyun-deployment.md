@@ -3,7 +3,7 @@
 2026-10-25 已将本地 Next.js 项目部署到阿里云，域名为 https://nano-gallery.vnipanda.xyz/ 。
 
 - SSH：`root@47.113.195.7`；使用已有 SSH 密钥，不在仓库保存密钥。
-- 发布目录：`/opt/nano-gallery/releases/20261129-gallery-structured-remix-mobile`
+- 发布目录：`/opt/nano-gallery/releases/20261130-gallery-membership-credits`
 - 当前版本：`/opt/nano-gallery/current` 符号链接。
 - 应用：`nano-gallery.service`，www 用户运行，仅监听 `127.0.0.1:3020`，已开启开机自启和失败重启。
 - Nginx：`/www/server/panel/vhost/nginx/nano-gallery.vnipanda.xyz.conf`
@@ -14,6 +14,12 @@
 ## 发布更新
 
 结构化「做同款」使用 [Remix 迁移](../supabase/migrations/20261129_add_structured_remix.sql)。管理员可在模板管理中配置主体、底图及固定参考图。迁移给三个既有模板建立草稿，验收出图后在后台启用。生成作品存入私有 `remix-works`，由作品路由核对归属，用户确认发布时复制成品进入原有审核流程。主体原图只参与生图请求。
+
+发布会员版「高级编辑」时，需将新版应用和[会员权限迁移](../supabase/migrations/20261130_lock_template_advanced_editing.sql)一同切换。旧版画廊仍查询提示词字段，应用迁移后需运行新版。现有管理员可打开高级编辑，其他账号由服务端通过 `gallery_memberships.valid_until` 判定。订阅意向页不会创建会员记录。
+
+升级积分单位时，先停止旧版应用接收生图请求，再运行[积分结算迁移](../supabase/migrations/20261130_refine_image_credits.sql)并切换新版。旧余额按 1 点换 15 点，保留可生成的 1K 张数。新账号送 45 点。迁移和应用互相依赖，应用回滚前需恢复对应的积分单位与结算函数，并核对切换后的扣点记录。
+
+本次发布同时应用[账号生图限额迁移](../supabase/migrations/20261130_limit_image_generation.sql)与[订阅意向迁移](../supabase/migrations/20261130_add_subscription_preview.sql)，并设置 `SUBSCRIPTION_PREVIEW_ENABLED=1`。普通账号的工作室、做同款及个人 API 共用限额，同一账号一次执行一单，提交间隔至少 15 秒，滚动 24 小时最多提交 30 张。受理后的请求按提交张数占用额度。超级管理员保留无限积分、模板原始资料和后台管理权限，免于普通账号限额。
 
 画廊首批模板随页面返回，公开列表缓存由模板发布操作失效。封面、预览和后台缩略图先在本机读取公开图片，再经 Next.js 转码。服务端通过本机 Auth、PostgREST 和 Storage 访问同一套后端，浏览器使用原公网服务地址。
 

@@ -4,7 +4,7 @@ import React from 'react';
 import GalleryImage from '@/components/GalleryImage';
 import { useTranslations } from 'next-intl';
 import { TemplateSummary } from '@/types';
-import { Play, Copy, Image as ImageIcon, Lock, CheckCircle, XCircle, Clock } from 'lucide-react';
+import { Play, Lock, CheckCircle, XCircle, Clock } from 'lucide-react';
 
 interface TemplateCardProps {
   template: TemplateSummary;
@@ -21,11 +21,6 @@ const coverClassName = 'w-full h-full object-cover opacity-80 group-hover:opacit
 const TemplateCard: React.FC<TemplateCardProps> = ({ template, onSelect, onApprove, onReject, showStatus, priority }) => {
   const t = useTranslations('template');
   const remix = useTranslations('remix');
-  const handleCopy = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    navigator.clipboard.writeText(template.prompt);
-  };
-
   const handleApprove = (e: React.MouseEvent) => {
     e.stopPropagation();
     onApprove?.(template.id);
@@ -53,21 +48,9 @@ const TemplateCard: React.FC<TemplateCardProps> = ({ template, onSelect, onAppro
         )}
 
         <div className="absolute top-2 right-2 flex flex-col gap-2">
-            {template.remixSubject && (
-                <span className="rounded-md bg-yellow-400 px-2 py-1 text-xs font-semibold text-black">
-                    {remix('try')}
-                </span>
-            )}
-            {template.referenceCount > 0 && (
-                <div className="bg-black/50 backdrop-blur-sm px-2 py-1 rounded-lg text-white/80 border border-white/10 flex items-center gap-1.5" title="Includes Reference Image(s)">
-                    <ImageIcon size={12} />
-                    <span className="text-[10px] font-medium">
-                         {template.referenceCount > 1
-                            ? `${template.referenceCount} ${t('refs')}`
-                            : t('refImage')}
-                    </span>
-                </div>
-            )}
+            <span className="rounded-md bg-yellow-400 px-2 py-1 text-xs font-semibold text-black">
+              {remix('try')}
+            </span>
             {template.isPublished === false && (
                 <div className="bg-neutral-900/80 backdrop-blur-sm p-1.5 rounded-lg text-neutral-400 border border-neutral-700" title="Private Template">
                     <Lock size={12} />
@@ -106,7 +89,7 @@ const TemplateCard: React.FC<TemplateCardProps> = ({ template, onSelect, onAppro
             ) : (
                 <button className="flex items-center gap-2 bg-white text-black px-4 py-2 rounded-full font-medium transform scale-95 group-hover:scale-100 transition-transform">
                     <Play size={16} fill="currentColor" />
-                    {template.remixSubject ? remix('try') : t('tryThis')}
+                    {remix('try')}
                 </button>
             )}
         </div>
@@ -119,18 +102,8 @@ const TemplateCard: React.FC<TemplateCardProps> = ({ template, onSelect, onAppro
                 {template.aspectRatio}
             </span>
         </div>
-        <p className="text-neutral-400 text-sm line-clamp-2 leading-relaxed mb-3">
-            {template.prompt}
-        </p>
-        <div className="flex items-center justify-between mt-2 border-t border-neutral-800 pt-3">
-            <span className="text-xs text-neutral-600">{t('by')} {template.author || t('anonymous')}</span>
-            <button
-                onClick={handleCopy}
-                className="text-neutral-500 hover:text-white transition-colors p-1.5 hover:bg-neutral-800 rounded-md"
-                title={t('copyPrompt')}
-            >
-                <Copy size={14} />
-            </button>
+        <div className="mt-2 border-t border-neutral-800 pt-3">
+          <span className="text-xs text-neutral-500">{t('by')} {template.author || t('anonymous')}</span>
         </div>
       </div>
     </div>

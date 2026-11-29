@@ -1,4 +1,4 @@
-export const REMIX_SUBJECTS = ['person', 'product', 'pet'] as const;
+export const REMIX_SUBJECTS = ['person', 'product', 'pet', 'subject'] as const;
 export type RemixSubject = typeof REMIX_SUBJECTS[number];
 
 export type RemixRecipe = {
@@ -10,7 +10,14 @@ export type RemixRecipe = {
 };
 
 export function isRemixSubject(value: unknown): value is RemixSubject {
-  return value === 'person' || value === 'product' || value === 'pet';
+  return value === 'person' || value === 'product' || value === 'pet' || value === 'subject';
+}
+
+export function inferRemixSubject(title: string): RemixSubject {
+  if (/宠物|小猫|小狗|\b(?:cats?|dogs?|pets?)\b/i.test(title)) return 'pet';
+  if (/产品|垂直爆炸|商品|\bproducts?\b/i.test(title)) return 'product';
+  if (/人物|穿搭|阿凡达|合影|人像|自拍|portrait|selfie|avatar/i.test(title)) return 'person';
+  return 'subject';
 }
 
 export function readRemixRecipe(value: unknown): RemixRecipe | null {

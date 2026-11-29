@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import { createClient } from '@/utils/supabase/server';
 import { parseTemplateReference } from '@/utils/template-reference-paths';
 import { parseReferenceImage, readTemplateReference } from '@/utils/template-references';
+import { viewerCanEditTemplates } from '@/utils/template-membership';
 
 export async function GET(_request: Request, { params }: { params: { templateId: string; index: string } }) {
   const reference = parseTemplateReference(`/api/template-references/${params.templateId}/${params.index}`);
@@ -9,6 +10,7 @@ export async function GET(_request: Request, { params }: { params: { templateId:
 
   try {
     const client = await createClient();
+    if (!await viewerCanEditTemplates(client)) return new Response(null, { status: 403 });
     const value = await readTemplateReference(client, reference.templateId, reference.index);
     const image = value && parseReferenceImage(value);
     if (!image) return new Response(null, { status: 404 });

@@ -6,7 +6,8 @@ import { useLocale, useTranslations } from 'next-intl';
 import { X, Sparkles, Save, Download, RefreshCw, AlertCircle, ImagePlus, Trash2, Globe, Lock, UserCircle, Coins } from 'lucide-react';
 import { Template, AspectRatio, ImageSize, User } from '@/types';
 import { generateImageAction } from '@/app/actions';
-import { PERSONAL_IMAGE_MODELS, type ImageProvider, type ImageSource } from '@/utils/image-options';
+import { IMAGE_ASPECT_RATIOS, IMAGE_SIZES, PERSONAL_IMAGE_MODELS, type ImageProvider, type ImageSource } from '@/utils/image-options';
+import { IMAGE_CREDITS } from '@/utils/image-credits';
 import { openAIImageSize } from '@/utils/openai-image-sizes';
 import GalleryImage from '@/components/GalleryImage';
 
@@ -17,11 +18,10 @@ interface GeneratorModalProps {
   onSaveTemplate: (t: Template) => Promise<void>;
   user: User | null;
   personalProviders: ImageProvider[];
+  showMembershipPreview?: boolean;
   setUser: (u: User) => void;
   onLoginRequest: () => void;
 }
-
-const ASPECT_RATIOS = ["1:1", "3:4", "4:3", "9:16", "16:9"] as const;
 
 const GeneratorModal: React.FC<GeneratorModalProps> = ({
   isOpen,
@@ -30,6 +30,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
   onSaveTemplate,
   user,
   personalProviders,
+  showMembershipPreview,
   setUser,
   onLoginRequest
 }) => {
@@ -41,6 +42,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
   const tImageErrors = useTranslations('imageErrors');
   const tApi = useTranslations('personalApi');
   const locale = useLocale();
+  const membership = useTranslations('membership');
 
   const [prompt, setPrompt] = useState('');
   const [source, setSource] = useState<ImageSource>('site');
@@ -66,16 +68,10 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const getCost = () => {
-    let baseCost = 1;
-    if (imageSize === "2K") baseCost = 2;
-    if (imageSize === "4K") baseCost = 4;
-    return baseCost * imageCount;
-  };
-
-  const cost = getCost();
+  const cost = IMAGE_CREDITS[imageSize] * imageCount;
   const usingSite = source === 'site';
-  const insufficientCredits = usingSite && user?.role === 'user' && user.credits < cost;
+  const usesSiteCredits = usingSite && user?.role !== 'admin';
+  const insufficientCredits = usesSiteCredits && user != null && user.credits < cost;
   const missingPersonalKey = source !== 'site' && !personalProviders.includes(source);
 
   useEffect(() => {
@@ -404,7 +400,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
               <div>
                 <label className="block text-xs font-medium text-neutral-400 uppercase tracking-wider mb-2">{t('ratio')}</label>
                 <div className="grid grid-cols-3 gap-2">
-                  {ASPECT_RATIOS.map((ratio) => (
+                  {IMAGE_ASPECT_RATIOS.map((ratio) => (
                     <button
                       key={ratio}
                       onClick={() => setAspectRatio(ratio)}
@@ -427,7 +423,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
                     onChange={(e) => setImageSize(e.target.value as ImageSize)}
                     className="w-full bg-neutral-900 border border-neutral-800 rounded-lg p-2 text-sm text-white focus:outline-none"
                   >
-                    {(['1K', '2K', '4K'] as const).map((size, index) => (
+                    {IMAGE_SIZES.map((size, index) => (
                       <option value={size} key={size}>
                         {source === 'openai'
                           ? openAIImageSize(size, aspectRatio).replace('x', ' × ')
@@ -501,6 +497,7 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
           </div>
 
           <div className="mt-6 pt-6 border-t border-neutral-800 space-y-3">
+            {usesSiteCredits && <p className="text-xs text-neutral-400">{t('creditEstimate', { credits: cost })}</p>}
             {!user ? (
                  <button
                     onClick={onLoginRequest}
@@ -532,10 +529,16 @@ const GeneratorModal: React.FC<GeneratorModalProps> = ({
                 ) : (
                     <>
                     <Sparkles size={18} />
-                    {t('generate')} ({cost} {cost > 1 ? t('credits') : t('credit')})
+                    {t('generate')}
                     </>
                 )}
                 </button>
+            )}
+
+            {showMembershipPreview && insufficientCredits && (
+              <Link href={'/' + locale + '/membership?from=credits'} className="block text-center text-sm text-yellow-200 underline-offset-4 hover:underline">
+                {membership('creditsLink')}
+              </Link>
             )}
 
             {showSaveButton && (

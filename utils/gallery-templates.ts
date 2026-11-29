@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { unstable_cache } from 'next/cache';
 import type { Template, TemplateSummary } from '@/types';
 import { backendFetch } from '@/utils/supabase/transport';
-import { isRemixSubject } from '@/utils/remix-recipe';
+import { inferRemixSubject, isRemixSubject } from '@/utils/remix-recipe';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co';
 const anonymous = createClient(supabaseUrl, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key', {
@@ -13,29 +13,27 @@ const anonymous = createClient(supabaseUrl, process.env.NEXT_PUBLIC_SUPABASE_ANO
 export const PUBLIC_GALLERY_TAG = 'public-gallery';
 export const GALLERY_PAGE_SIZE = 20;
 
-export const TEMPLATE_SUMMARY_FIELDS = 'id, title, prompt, aspect_ratio, image_url, author, owner_id, is_published, status, reference_count, remix_subject';
+export const TEMPLATE_SUMMARY_FIELDS = 'id, title, aspect_ratio, image_url, author, owner_id, is_published, status, remix_subject';
 
 export function toTemplateSummary(row: {
   id: string | number;
   title: string;
-  prompt: string;
   aspect_ratio: Template['aspectRatio'];
   image_url: string;
   author: string;
   owner_id: string;
   is_published: boolean;
   status: Template['status'];
-  reference_count: number;
+  reference_count?: number;
   remix_subject?: unknown;
 }): TemplateSummary {
   return {
     id: row.id.toString(),
     title: row.title,
-    prompt: row.prompt,
     aspectRatio: row.aspect_ratio,
     imageUrl: row.image_url,
-    referenceCount: row.reference_count,
-    remixSubject: isRemixSubject(row.remix_subject) ? row.remix_subject : undefined,
+    referenceCount: row.reference_count ?? 0,
+    remixSubject: isRemixSubject(row.remix_subject) ? row.remix_subject : inferRemixSubject(row.title),
     author: row.author,
     ownerId: row.owner_id,
     isPublished: row.is_published,
@@ -46,16 +44,16 @@ export function toTemplateSummary(row: {
 export async function listPublicTemplates(page = 1, limit = GALLERY_PAGE_SIZE, search = '') {
   const size = Math.min(40, Math.max(1, Math.trunc(limit) || GALLERY_PAGE_SIZE));
   const from = (Math.max(1, Math.trunc(page) || 1) - 1) * size;
-  const term = search.trim().slice(0, 100).replace(/[^\\p{L}\\p{N} _-]/gu, ' ').trim();
+  const term = search.trim().slice(0, 100);
   let query = anonymous.from('templates').select(TEMPLATE_SUMMARY_FIELDS).eq('status', 'approved').eq('is_published', true);
-  if (term) query = query.or('title.ilike.%' + term + '%,prompt.ilike.%' + term + '%');
+  if (term) query = query.ilike('title', '%' + term + '%');
   const { data, error } = await query.order('created_at', { ascending: false }).order('id', { ascending: false })
     .range(from, from + size - 1);
   if (error) throw new Error('Could not read public templates');
   return data.map(toTemplateSummary);
 }
 
-export const getGalleryFirstPage = unstable_cache(() => listPublicTemplates(), ['gallery-first-page'], {
+export const getGalleryFirstPage = unstable_cache(() => listPublicTemplates(), ['gallery-first-page-summary'], {
   tags: [PUBLIC_GALLERY_TAG],
   revalidate: 30,
 });

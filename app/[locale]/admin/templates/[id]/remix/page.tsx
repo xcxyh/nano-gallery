@@ -16,7 +16,7 @@ export default async function RemixAdminPage({ params }: { params: { locale: str
   const { data: { user } } = await client.auth.getUser();
   if (!user) notFound();
   const [{ data }, providers, t] = await Promise.all([
-    supabaseAdmin.from('templates').select(`${TEMPLATE_SUMMARY_FIELDS},remix_recipe` as const).eq('id', params.id).maybeSingle(),
+    supabaseAdmin.from('templates').select(`${TEMPLATE_SUMMARY_FIELDS},reference_count,remix_recipe` as const).eq('id', params.id).maybeSingle(),
     listPersonalImageProviders(user.id).catch(() => []),
     getTranslations('remix'),
   ]);

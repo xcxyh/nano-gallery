@@ -4,19 +4,21 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useLocale, useTranslations } from 'next-intl';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { Plus, Zap, Image as ImageIcon, LogOut, LayoutGrid, Coins, KeyRound, Lock, Search, ShieldCheck } from 'lucide-react';
+import { Plus, Zap, Image as ImageIcon, LogOut, LayoutGrid, Coins, Crown, KeyRound, Lock, Search, ShieldCheck } from 'lucide-react';
 import { Template, TemplateSummary, User } from '@/types';
 import TemplateCard from '@/components/TemplateCard';
 import GeneratorModal from '@/components/GeneratorModal';
 import RemixModal from '@/components/RemixModal';
 import LoginModal from '@/components/LoginModal';
 import LanguageSwitcher from '@/components/LanguageSwitcher';
-import { templateReferencePaths } from '@/utils/template-reference-paths';
 import type { ImageProvider } from '@/utils/image-options';
+import { STANDARD_IMAGE_CREDITS } from '@/utils/image-credits';
 import { getMyImageProviders } from '@/app/[locale]/settings/api/actions';
 import {
   logoutAction,
   getTemplatesAction,
+  getAdvancedTemplateAction,
+  getTemplateEditingAccessAction,
   saveTemplateAction,
   getMyTemplatesAction
 } from '@/app/actions';
@@ -37,10 +39,13 @@ const initialTabData: TabData = {
   initialized: false
 };
 
-export default function Gallery({ initialTemplates, initialUser, initialProviders }: {
+export default function Gallery({ initialTemplates, initialUser, initialProviders, showMembershipPreview, localRemixPreview, canEditTemplates }: {
   initialTemplates: TemplateSummary[] | null;
   initialUser: User | null;
   initialProviders: ImageProvider[];
+  showMembershipPreview: boolean;
+  localRemixPreview: boolean;
+  canEditTemplates: boolean;
 }) {
   // 翻译
   const t = useTranslations();
@@ -64,6 +69,7 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [remixTemplate, setRemixTemplate] = useState<TemplateSummary | null>(null);
+  const advancedRequest = useRef(0);
   const [isLoginOpen, setIsLoginOpen] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<Template | null>(null);
   const [fetchingTab, setFetchingTab] = useState<string | null>(null);
@@ -74,8 +80,22 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
   const [user, setUser] = useState<User | null>(initialUser);
   const [imageProviders, setImageProviders] = useState<{ userId: string; providers: ImageProvider[] } | null>(initialUser ? { userId: initialUser.id, providers: initialProviders } : null);
   const userId = user?.id;
+  const [memberAccess, setMemberAccess] = useState<{ userId: string; allowed: boolean } | null>(null);
+  const canOpenAdvanced = Boolean(userId && (initialUser?.id === userId ? canEditTemplates
+    : memberAccess?.userId === userId && memberAccess.allowed));
+
+  useEffect(() => {
+    if (!userId || initialUser?.id === userId) return;
+    let active = true;
+    getTemplateEditingAccessAction().then(allowed => {
+      if (active) setMemberAccess({ userId, allowed });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [userId, initialUser?.id]);
+
   const personal = imageProviders && imageProviders.userId === userId ? imageProviders : null;
   const [activeTab, setActiveTab] = useState<'gallery' | 'library'>('gallery');
+  const [columnCount, setColumnCount] = useState(1);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -83,12 +103,29 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
   // Derived state for current view
   const currentTabState = tabsData[activeTab];
   const templates = currentTabState.items;
+  // Assign columns by list index so appending a page leaves existing cards in place.
+  const templateColumns = Array.from({ length: columnCount }, () => [] as TemplateSummary[]);
+  templates.forEach((template, index) => templateColumns[index % columnCount].push(template));
   const hasMore = currentTabState.hasMore;
   // Show loading if we are fetching AND (it's the first load OR search changed)
   // If we are just loading more, we show the button spinner, not the main loader
   const isFirstLoad = !currentTabState.initialized || currentTabState.lastSearch !== debouncedSearchQuery;
   const isFetching = fetchingTab === activeTab;
   const showMainLoading = isFetching && isFirstLoad;
+
+  useEffect(() => {
+    function updateColumns() {
+      const width = window.innerWidth;
+      if (width >= 1280) setColumnCount(4);
+      else if (width >= 1024) setColumnCount(3);
+      else if (width >= 768) setColumnCount(2);
+      else setColumnCount(1);
+    }
+
+    updateColumns();
+    window.addEventListener('resize', updateColumns);
+    return () => window.removeEventListener('resize', updateColumns);
+  }, []);
 
   useEffect(() => {
     if (!userId) return;
@@ -193,17 +230,22 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
     setIsModalOpen(true);
   };
 
-  const openAdvancedTemplate = (template: TemplateSummary) => {
-    setSelectedTemplate({
-      ...template,
-      referenceImages: templateReferencePaths(template.id, template.referenceCount),
-    });
+  const openAdvancedTemplate = async (template: TemplateSummary) => {
+    const request = ++advancedRequest.current;
+    const data = await getAdvancedTemplateAction(template.id).catch(() => null);
+    if (request !== advancedRequest.current) return;
+    if (!data) {
+      router.push('/' + locale + '/membership?from=remix');
+      return;
+    }
+    setSelectedTemplate(data);
+    setRemixTemplate(null);
     setIsModalOpen(true);
   };
 
   const handleSelectTemplate = (template: TemplateSummary) => {
-    if (template.remixSubject) setRemixTemplate(template);
-    else openAdvancedTemplate(template);
+    advancedRequest.current++;
+    setRemixTemplate(template);
   };
 
   const handleSaveTemplate = async (newTemplate: Template) => {
@@ -242,40 +284,47 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
 
       {/* Header */}
       <header className="sticky top-0 z-40 w-full border-b border-white/5 bg-[#050505]/80 backdrop-blur-md">
-        <div className="container mx-auto px-6 h-20 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-             <div className="w-10 h-10 bg-yellow-400 rounded-xl flex items-center justify-center shadow-[0_0_15px_rgba(250,204,21,0.3)]">
+        <div className="container mx-auto flex h-20 items-center justify-between gap-2 px-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-yellow-400 shadow-[0_0_15px_rgba(250,204,21,0.3)] sm:h-10 sm:w-10">
                 <Zap className="text-black fill-current" size={20} />
              </div>
-             <div>
-                <h1 className="text-xl font-bold tracking-tight">{tHeader('title')} <span className="text-yellow-400">{tHeader('pro')}</span></h1>
-                <p className="text-[10px] text-neutral-500 font-mono tracking-widest uppercase">{tHeader('subtitle')}</p>
+             <div className={user ? 'hidden min-w-0 md:block' : 'min-w-0'}>
+                <h1 className="truncate text-sm font-bold tracking-tight sm:text-xl">{tHeader('title')} <span className="text-yellow-400">{tHeader('pro')}</span></h1>
+                <p className="hidden truncate font-mono text-[10px] uppercase tracking-widest text-neutral-500 sm:block">{tHeader('subtitle')}</p>
              </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <nav className="flex shrink-0 items-center gap-2 lg:gap-4">
+            {showMembershipPreview && (
+              <Link href={'/' + locale + '/membership?from=gallery'} aria-label={t('membership.entry')}
+                className="inline-flex items-center gap-1.5 rounded-lg p-2 text-sm font-medium text-neutral-300 transition-colors hover:text-yellow-300 focus-visible:outline focus-visible:outline-yellow-400">
+                <Crown size={16} className="text-yellow-300" aria-hidden="true" />
+                <span className="hidden whitespace-nowrap sm:inline">{t('membership.entry')}</span>
+              </Link>
+            )}
             {user ? (
-              <div className="flex items-center gap-4 pl-4 border-l border-neutral-800">
+              <div className="flex items-center gap-1.5 border-l border-neutral-800 pl-2 lg:gap-4 lg:pl-4">
                 <Link href={'/' + locale + '/settings/api'} aria-label={t('personalApi.title')}
                   className="inline-flex items-center gap-1.5 rounded-lg p-1.5 text-neutral-400 hover:text-yellow-300 focus-visible:outline focus-visible:outline-yellow-400">
                   <KeyRound size={16} />
-                  <span className="hidden text-sm sm:inline">{t('personalApi.title')}</span>
+                  <span className="hidden text-sm lg:inline">{t('personalApi.title')}</span>
                 </Link>
                 <Link href={'/' + locale + '/works'} aria-label={t('remix.works')}
                   className="inline-flex items-center gap-1.5 rounded-lg p-1.5 text-sm text-neutral-400 hover:text-yellow-300 focus-visible:outline focus-visible:outline-yellow-400">
                   <ImageIcon size={16} aria-hidden="true" />
-                  <span className="hidden sm:inline">{t('remix.works')}</span>
+                  <span className="hidden lg:inline">{t('remix.works')}</span>
                 </Link>
 
                 {/* Credits Indicator */}
-                <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${user.credits === 0 && user.role !== 'admin' ? 'bg-red-900/20 border-red-800 text-red-400' : 'bg-neutral-800 border-neutral-700 text-yellow-400'}`}>
-                    <Coins size={14} className={user.credits > 0 || user.role === 'admin' ? "fill-yellow-400" : ""} />
+                <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border ${user.credits < STANDARD_IMAGE_CREDITS && user.role !== 'admin' ? 'bg-red-900/20 border-red-800 text-red-400' : 'bg-neutral-800 border-neutral-700 text-yellow-400'}`}>
+                    <Coins size={14} className={user.credits >= STANDARD_IMAGE_CREDITS || user.role === 'admin' ? "fill-yellow-400" : ""} />
                     <span className="text-xs font-bold font-mono">
                         {user.role === 'admin' ? '∞' : user.credits}
                     </span>
                 </div>
 
-                <div className="hidden sm:flex flex-col items-end">
+                <div className="hidden flex-col items-end lg:flex">
                    <span className="text-sm font-medium">{user.name}</span>
                    <span className="text-[10px] text-neutral-500 uppercase tracking-wider">{user.role === 'admin' ? tHeader('superUser') : tHeader('creator')}</span>
                 </div>
@@ -308,7 +357,7 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
               <Plus size={18} />
               {user ? t('common.create') : t('common.tryDemo')}
             </button>
-          </div>
+          </nav>
         </div>
       </header>
 
@@ -380,10 +429,15 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
             </div>
         </div>
 
+        {/* The CSS grid lays out the first page before the browser reports its width. */}
         <div className="grid grid-cols-1 items-start gap-6 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {templates.map((template, index) => (
-            <TemplateCard key={template.id} template={template} onSelect={handleSelectTemplate}
-              showStatus={activeTab === 'library'} priority={index === 0} />
+          {templateColumns.map((column, columnIndex) => (
+            <div key={columnIndex} className={columnCount === 1 ? 'contents' : 'flex min-w-0 flex-col gap-6'}>
+              {column.map((template, index) => (
+                <TemplateCard key={template.id} template={template} onSelect={handleSelectTemplate}
+                  showStatus={activeTab === 'library'} priority={columnIndex === 0 && index === 0} />
+              ))}
+            </div>
           ))}
         </div>
 
@@ -458,9 +512,11 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
 
       {/* Modals */}
       {remixTemplate && !isLoginOpen && (
-        <RemixModal template={remixTemplate} providers={personal?.providers ?? []} loggedIn={Boolean(user)}
-          onClose={() => setRemixTemplate(null)} onLogin={() => setIsLoginOpen(true)}
-          onAdvanced={() => { openAdvancedTemplate(remixTemplate); setRemixTemplate(null); }}
+        <RemixModal template={remixTemplate} providers={personal?.providers ?? []} loggedIn={Boolean(user)} showMembershipPreview={showMembershipPreview} localPreview={localRemixPreview}
+          siteCredits={user?.role === 'user' ? user.credits : undefined}
+          onClose={() => { advancedRequest.current++; setRemixTemplate(null); }} onLogin={() => setIsLoginOpen(true)}
+          onAdvanced={canOpenAdvanced ? () => openAdvancedTemplate(remixTemplate) : undefined}
+          membershipHref={canOpenAdvanced ? undefined : '/' + locale + '/membership?from=remix'}
           onCredits={credits => setUser(current => current ? { ...current, credits } : null)} />
       )}
 
@@ -471,6 +527,7 @@ export default function Gallery({ initialTemplates, initialUser, initialProvider
         onSaveTemplate={handleSaveTemplate}
         user={user}
         personalProviders={personal?.providers ?? []}
+        showMembershipPreview={showMembershipPreview}
         setUser={setUser}
         onLoginRequest={() => {
             setIsModalOpen(false);

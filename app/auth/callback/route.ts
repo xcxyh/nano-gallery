@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
-import { DEFAULT_USER_CREDITS, ensureUserProfile, getSafeRedirectPath } from '@/utils/auth';
+import { ensureUserProfile, getSafeRedirectPath } from '@/utils/auth';
+import { DEFAULT_USER_CREDITS } from '@/utils/image-credits';
 import { routing } from '@/i18n/routing';
 
 function buildRedirectUrl(origin: string, nextPath: string, authError?: string) {

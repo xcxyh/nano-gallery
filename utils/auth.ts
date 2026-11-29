@@ -2,6 +2,7 @@ import type { User as SupabaseUser } from '@supabase/supabase-js';
 import type { User } from '@/types';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { extractUsernameFromEmail, normalizeEmail } from '@/utils/username';
+import { DEFAULT_USER_CREDITS } from '@/utils/image-credits';
 
 type ProfileRecord = {
   id: string;
@@ -15,8 +16,6 @@ type EnsureUserProfileOptions = {
   role?: 'user' | 'admin';
   credits?: number;
 };
-
-export const DEFAULT_USER_CREDITS = 3;
 
 function buildAvatar(displayName: string) {
   return `https://api.dicebear.com/7.x/avataaars/svg?seed=${displayName}`;

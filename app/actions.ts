@@ -7,14 +7,17 @@ import { GenerationConfig, User, Template, TemplateSummary } from "@/types";
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { TEMPLATE_SUMMARY_FIELDS, toTemplateSummary, listPublicTemplates, PUBLIC_GALLERY_TAG } from '@/utils/gallery-templates';
 import { validateEmail, normalizeEmail, extractUsernameFromEmail } from "@/utils/username";
-import { DEFAULT_USER_CREDITS, ensureUserProfile, findAuthUserByEmail, getProvidersForUser, toAppUser } from "@/utils/auth";
+import { ensureUserProfile, findAuthUserByEmail, getProvidersForUser, toAppUser } from "@/utils/auth";
 
 import { getImageSettings } from '@/utils/image-settings';
 import { generateGeminiImage } from '@/utils/gemini-images';
 import { generateOpenAIImage, prepareOpenAIImageRequest } from '@/utils/openai-images';
 import { ImageApiError, type ImageApiFailure } from '@/utils/image-api-errors';
-import { isImageProvider, PERSONAL_IMAGE_MODELS, type ImageSource } from '@/utils/image-options';
+import { isImageAspectRatio, isImageProvider, PERSONAL_IMAGE_MODELS, type ImageSource } from '@/utils/image-options';
+import { DEFAULT_USER_CREDITS, imageCreditCost } from '@/utils/image-credits';
 import { prepareRemix, REMIX_WORKS_BUCKET } from '@/utils/remix-generation';
+import { viewerCanEditTemplates } from '@/utils/template-membership';
+import { templateReferencePaths } from '@/utils/template-reference-paths';
 import { getPersonalImageKey } from '@/utils/personal-image-keys';
 import { parseReferenceImage, resolveTemplateReferences } from '@/utils/template-references';
 
@@ -255,11 +258,15 @@ export async function generateImageAction(config: GenerationConfig) {
   return generateImage(config);
 }
 
-export async function generateRemixAction(id: string, subject: FormData, source: ImageSource) {
-  return generateImage({ prompt: '', aspectRatio: '1:1', imageSize: '1K', source }, { id, subject });
+export async function generateRemixAction(id: string, subject: FormData, source: ImageSource, output?: Pick<GenerationConfig, 'aspectRatio' | 'imageSize'>) {
+  return generateImage({
+    prompt: '', source,
+    aspectRatio: output === undefined ? '1:1' : output?.aspectRatio,
+    imageSize: output === undefined ? '1K' : output?.imageSize,
+  }, { id, subject, useTemplateRatio: output === undefined });
 }
 
-async function generateImage(config: GenerationConfig, remix?: { id: string; subject: FormData }): Promise<{
+async function generateImage(config: GenerationConfig, remix?: { id: string; subject: FormData; useTemplateRatio: boolean }): Promise<{
   success: boolean;
   images?: { url: string }[];
   error?: string;
@@ -274,23 +281,24 @@ async function generateImage(config: GenerationConfig, remix?: { id: string; sub
     .select('credits,role').eq('id', user.id).single();
   if (!profile) return { success: false, error: 'Profile not found' };
 
-  const costBySize = { '1K': 1, '2K': 2, '4K': 4 };
-  const costPerImage = costBySize[config?.imageSize];
+  const costPerImage = imageCreditCost(config?.imageSize);
   const imageCount = config?.imageCount ?? 1;
   const prompt = typeof config?.prompt === 'string' ? config.prompt.trim() : '';
   const source = config?.source ?? 'site';
-  const validRatios = ['1:1', '3:4', '4:3', '9:16', '16:9'];
-  if ((!prompt && !remix) || !costPerImage || !validRatios.includes(config.aspectRatio) ||
+  if ((!prompt && !remix) || !costPerImage || !isImageAspectRatio(config.aspectRatio) ||
     (source !== 'site' && !isImageProvider(source)) ||
     !Number.isInteger(imageCount) || imageCount < 1 || imageCount > 3) {
     return { success: false, errorCode: 'generationFailed' };
   }
 
-  const chargeCredits = source === 'site' && profile.role !== 'admin';
+  const isAdmin = profile.role === 'admin';
+  const chargeCredits = source === 'site' && !isAdmin;
   if (chargeCredits && profile.credits < costPerImage * imageCount) {
     return { success: false, errorCode: 'insufficientCredits' };
   }
 
+  let reservation: string | null = null;
+  let generationRequest: string | null = null;
   try {
     const settings = source === 'site'
       ? await getImageSettings()
@@ -298,11 +306,28 @@ async function generateImage(config: GenerationConfig, remix?: { id: string; sub
     if (!settings.enabled) throw new ImageApiError('disabled');
     if (!settings.apiKey) throw new ImageApiError(source === 'site' ? 'noKey' : 'personalKeyMissing');
 
+    if (!isAdmin) {
+      generationRequest = randomUUID();
+      const { data: decision, error } = await supabaseAdmin.rpc('claim_image_generation', {
+        request_id: generationRequest, user_id: user.id, amount: imageCount,
+      });
+      if (error) throw new ImageApiError('generationFailed');
+      if (decision !== 'allowed') {
+        generationRequest = null;
+        if (decision === 'generationInProgress' || decision === 'generationCooldown' || decision === 'dailyGenerationLimit') {
+          throw new ImageApiError(decision);
+        }
+        throw new ImageApiError('generationFailed');
+      }
+    }
+
     const prepared = remix
-      ? await prepareRemix(client, remix.id, remix.subject.get('subject'), profile.role === 'admin')
+      ? await prepareRemix(client, remix.id, remix.subject.get('subject'), isAdmin)
       : null;
-    const setup = prepared ? { ...config, aspectRatio: prepared.aspectRatio } : config;
-    const text = prepared?.prompt ?? prompt;
+    const setup = prepared && remix?.useTemplateRatio ? { ...config, aspectRatio: prepared.aspectRatio } : config;
+    const reframe = prepared && setup.aspectRatio !== prepared.aspectRatio
+      ? '\nReframe the composition for a ' + setup.aspectRatio + ' output. Keep the main subject and key scene elements.' : '';
+    const text = (prepared?.prompt ?? prompt) + reframe;
     const selected = config.referenceImages?.length ? config.referenceImages : (config.referenceImage ? [config.referenceImage] : []);
     const originals = prepared?.referenceImages ?? await resolveTemplateReferences(client, selected).catch(() => {
       throw new ImageApiError('invalidReferences');
@@ -310,6 +335,18 @@ async function generateImage(config: GenerationConfig, remix?: { id: string; sub
     const references = originals.map(image => parseReferenceImage(image)!);
     const openAIRequest = source === 'openai' ? await prepareOpenAIImageRequest(user.id, text, setup, references) : null;
     const parts = [{ text }, ...references.map(inlineData => ({ inlineData }))];
+
+    if (chargeCredits) {
+      reservation = randomUUID();
+      const { data: held, error } = await supabaseAdmin.rpc('reserve_image_credits', {
+        reservation_id: reservation, user_id: user.id, amount: costPerImage * imageCount,
+      });
+      if (error) throw new ImageApiError('generationFailed');
+      if (!held) {
+        reservation = null;
+        throw new ImageApiError('insufficientCredits');
+      }
+    }
 
     const storage = supabaseAdmin.storage.from(prepared ? REMIX_WORKS_BUCKET : 'images');
     const attempts = await Promise.allSettled(Array.from({ length: imageCount }, async () => {
@@ -333,33 +370,44 @@ async function generateImage(config: GenerationConfig, remix?: { id: string; sub
 
     if (prepared && remix) {
       const work = delivered[0];
-      const { data, error } = await supabaseAdmin.rpc('complete_remix_work', {
+      const completion = {
         work_id: work.id, user_id: user.id, source_id: remix.id, work_title: prepared.title,
-        work_prompt: prepared.workPrompt, ratio: prepared.aspectRatio, path: work.file, cost: chargeCredits ? 1 : 0,
-      });
+        work_prompt: prepared.workPrompt, ratio: setup.aspectRatio, path: work.file,
+        credit_reservation: reservation, cost: chargeCredits ? costPerImage : 0,
+      };
+      let { data, error } = await supabaseAdmin.rpc('complete_remix_work', completion);
+      if (error) ({ data, error } = await supabaseAdmin.rpc('complete_remix_work', completion));
       if (error) {
         const { data: committed, error: readError } = await client.from('remix_works').select('id').eq('id', work.id).maybeSingle();
-        if (committed) return { success: true, images: [{ url: work.url }] };
+        if (committed) {
+          reservation = null;
+          const { data: current } = chargeCredits
+            ? await supabaseAdmin.from('profiles').select('credits').eq('id', user.id).maybeSingle() : { data: null };
+          return { success: true, images: [{ url: work.url }], remainingCredits: current?.credits };
+        }
         if (!readError) await storage.remove([work.file]);
         throw new ImageApiError('generationFailed');
       }
       if (!data?.success) {
         await storage.remove([work.file]);
-        throw new ImageApiError('insufficientCredits');
+        throw new ImageApiError('generationFailed');
       }
+      reservation = null;
       return { success: true, images: [{ url: work.url }], remainingCredits: data.remainingCredits ?? undefined };
     }
 
     let remainingCredits: number | undefined;
-    if (chargeCredits) {
-      const { data, error } = await supabaseAdmin.rpc('deduct_credits', {
-        user_id: user.id, amount: costPerImage * delivered.length,
-      });
-      if (error || !data?.success) {
+    if (reservation) {
+      const settlement = { reservation_id: reservation, user_id: user.id, amount: costPerImage * delivered.length };
+      let { data, error } = await supabaseAdmin.rpc('settle_image_credits', settlement);
+      if (error) ({ data, error } = await supabaseAdmin.rpc('settle_image_credits', settlement));
+      if (error) throw new ImageApiError('generationFailed');
+      if (!data?.success) {
         const { error: cleanupError } = await storage.remove(delivered.map(image => image.file));
         if (cleanupError) console.error('Image generation could not clean up undelivered uploads');
-        throw new ImageApiError(error ? 'generationFailed' : 'insufficientCredits');
+        throw new ImageApiError('generationFailed');
       }
+      reservation = null;
       remainingCredits = data.remainingCredits;
     }
 
@@ -368,6 +416,26 @@ async function generateImage(config: GenerationConfig, remix?: { id: string; sub
     const errorCode = error instanceof ImageApiError ? error.code : 'generationFailed';
     console.error('Image generation failed:', errorCode);
     return { success: false, errorCode };
+  } finally {
+    if (reservation) {
+      try {
+        const { error } = await supabaseAdmin.rpc('settle_image_credits', {
+          reservation_id: reservation, user_id: user.id, amount: 0,
+        });
+        if (error) console.error('Image credit reservation release failed');
+      } catch {
+        console.error('Image credit reservation release failed');
+      }
+    }
+    if (generationRequest) {
+      try {
+        const { error } = await supabaseAdmin.from('image_generation_requests').update({ finished_at: new Date().toISOString() })
+          .eq('id', generationRequest).eq('owner_id', user.id);
+        if (error) console.error('Image generation request release failed');
+      } catch {
+        console.error('Image generation request release failed');
+      }
+    }
   }
 }
 
@@ -454,7 +522,7 @@ export async function getMyTemplatesAction(page: number = 1, limit: number = 20,
     .eq('owner_id', user.id);
 
   if (search) {
-    query = query.or(`title.ilike.%${search}%,prompt.ilike.%${search}%`);
+    query = query.ilike('title', '%' + search.trim().slice(0,100) + '%');
   }
 
   const { data, error } = await query
@@ -464,4 +532,23 @@ export async function getMyTemplatesAction(page: number = 1, limit: number = 20,
   if (error) return [];
 
   return data.map(toTemplateSummary);
+}
+
+export async function getAdvancedTemplateAction(id: string): Promise<Template | null> {
+  if (!/^[1-9]\d{0,18}$/.test(id)) return null;
+  const client = await createClient();
+  if (!await viewerCanEditTemplates(client)) return null;
+  const { data: visible } = await client.from('templates').select('id').eq('id', id).maybeSingle();
+  if (!visible) return null;
+  const { data } = await supabaseAdmin.from('templates').select('id,title,prompt,aspect_ratio,image_url,reference_count')
+    .eq('id', id).maybeSingle();
+  if (!data) return null;
+  return {
+    id: String(data.id), title: data.title, prompt: data.prompt ?? '', aspectRatio: data.aspect_ratio,
+    imageUrl: data.image_url, referenceImages: templateReferencePaths(id, data.reference_count ?? 0),
+  };
+}
+
+export async function getTemplateEditingAccessAction() {
+  return viewerCanEditTemplates(await createClient());
 }

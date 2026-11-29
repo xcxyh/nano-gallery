@@ -1,14 +1,13 @@
 import sharp from 'sharp';
-import type { GenerationConfig } from '@/types';
 import { galleryMediaSource } from '@/utils/gallery-media';
 import { ImageApiError } from '@/utils/image-api-errors';
-import { readRemixRecipe } from '@/utils/remix-recipe';
+import { isImageAspectRatio } from '@/utils/image-options';
+import { inferRemixSubject, readRemixRecipe } from '@/utils/remix-recipe';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import type { createClient } from '@/utils/supabase/server';
-import { parseReferenceImage, readTemplateReference } from '@/utils/template-references';
+import { parseReferenceImage, readInternalTemplateReference } from '@/utils/template-references';
 
 export const REMIX_WORKS_BUCKET = 'remix-works';
-const ratios = ['1:1', '3:4', '4:3', '9:16', '16:9'];
 
 export async function prepareRemix(
   client: Awaited<ReturnType<typeof createClient>>,
@@ -19,12 +18,23 @@ export async function prepareRemix(
       !/^image\/(jpeg|png|webp)$/.test(file.type)) throw new ImageApiError('invalidSubject');
 
   const { data, error } = await client.from('templates')
-    .select('title,aspect_ratio,image_url,reference_count,remix_recipe')
-    .eq('id', id).maybeSingle();
-  const recipe = readRemixRecipe(data?.remix_recipe);
-  if (error || !data || !recipe || (!recipe.enabled && !allowPreview) || !ratios.includes(data.aspect_ratio)) {
-    throw new ImageApiError('remixUnavailable');
-  }
+    .select('title,aspect_ratio,image_url').eq('id', id).maybeSingle();
+  if (error || !data || !isImageAspectRatio(data.aspect_ratio)) throw new ImageApiError('remixUnavailable');
+
+  const { data: details, error: detailsError } = await supabaseAdmin.from('templates')
+    .select('prompt,reference_count,remix_recipe').eq('id', id).maybeSingle();
+  if (detailsError || !details) throw new ImageApiError('remixUnavailable');
+
+  const coverSource = data.image_url && galleryMediaSource(data.image_url);
+  const configured = readRemixRecipe(details.remix_recipe);
+  const recipe = configured && (configured.enabled || allowPreview) ? configured : {
+    subject: inferRemixSubject(data.title),
+    instructions: coverSource
+      ? 'Preserve the base image’s framing, environment, lighting, and art direction. Replace only the main foreground subject that matches the uploaded subject type. Keep the other subjects and their positions in the scene.'
+      : 'Create a new image in the composition and style described below. Use this description only for framing, lighting, environment and style; the subject reference overrides any description of the original subject.\n' + (details.prompt ?? ''),
+    useCover: Boolean(coverSource),
+    fixedReferences: [],
+  };
 
   async function normalized(data: Buffer) {
     const jpeg = await sharp(data, { limitInputPixels: 40_000_000 })
@@ -44,7 +54,7 @@ export async function prepareRemix(
   const roles: string[] = [];
   try {
     if (recipe.useCover) {
-      const media = data.image_url && galleryMediaSource(data.image_url);
+      const media = coverSource;
       if (!media) throw new Error('Unsupported template cover');
       const key = media.slice('/media/gallery/'.length).split('/').map(decodeURIComponent).join('/');
       const { data: cover, error: readError } = await supabaseAdmin.storage.from('images').download(key);
@@ -53,7 +63,7 @@ export async function prepareRemix(
       roles.push('Image 1 is the editing base. Maintain its photo composition, backdrop, and template-specific details.');
     }
     for (const index of recipe.fixedReferences) {
-      const reference = index < data.reference_count && await readTemplateReference(client, id, index);
+      const reference = index < details.reference_count && await readInternalTemplateReference(id, index);
       const image = reference && parseReferenceImage(reference);
       if (!image) throw new Error('Fixed reference unavailable');
       references.push(await normalized(Buffer.from(image.data, 'base64')));
@@ -72,9 +82,9 @@ export async function prepareRemix(
   ].join('\n');
   return {
     title: data.title,
-    workPrompt: recipe.instructions,
+    workPrompt: 'Recreate the composition and style of the example with the uploaded ' + recipe.subject + '.',
     prompt,
     referenceImages: references,
-    aspectRatio: data.aspect_ratio as GenerationConfig['aspectRatio'],
+    aspectRatio: data.aspect_ratio,
   };
 }
