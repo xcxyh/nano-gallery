@@ -3,7 +3,7 @@
 2026-10-25 已将本地 Next.js 项目部署到阿里云，域名为 https://nano-gallery.vnipanda.xyz/ 。
 
 - SSH：`root@47.113.195.7`；使用已有 SSH 密钥，不在仓库保存密钥。
-- 发布目录：`/opt/nano-gallery/releases/20261130-gallery-image-providers`
+- 发布目录：`/opt/nano-gallery/releases/20261130-gallery-image-providers-default`
 - 当前版本：`/opt/nano-gallery/current` 符号链接。
 - 应用：`nano-gallery.service`，www 用户运行，仅监听 `127.0.0.1:3020`，已开启开机自启和失败重启。
 - Nginx：`/www/server/panel/vhost/nginx/nano-gallery.vnipanda.xyz.conf`
@@ -31,6 +31,8 @@
 - Gemini 使用现有 `GEMINI_HTTP_PROXY`。工作室只有使用站点 API 时扣站点积分，个人 API 由所选供应商账户结算。
 
 新版「生图 API」可分别启停站点 Google 和 OpenAI，选择默认及开放模型。Google 读取原 `IMAGE_SETTINGS_FILE`，OpenAI 读取同路径加 `.openai` 的独立配置。站点默认读取超级管理员「我的 API」中对应供应商的加密密钥。多个管理员时以 `SITE_IMAGE_KEY_OWNER_ID` 指定负责站点生图的管理员。后台可为单个供应商配置专用 Key，配置文件只授予应用运行账号读写权限。后台测试核对密钥与所选模型是否可访问，启用前用文字和参考图各验证一次实际生成。
+
+生产配置 `SITE_IMAGE_DEFAULT_PROVIDER=openai`，让默认入口使用已完成真实出图验收的 OpenAI。用户可手动切换供应商。Google 免费项目的零额度会显示计费或额度错误。
 
 2026-11-29 上线模板后台和生图 API 设置。发布前应用 [参考图查询迁移](../supabase/migrations/20261129_add_template_reference_lookup.sql)。模板打开时通过小图接口展示参考图，通过生产机本地 PostgREST 取原图，并沿用模板的访问权限。中文后台位于 `/zh/admin`。
 

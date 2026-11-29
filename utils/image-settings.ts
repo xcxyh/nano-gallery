@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import { findImageModel, IMAGE_MODELS, IMAGE_PROVIDERS, type ImageProvider, type SiteImageOption } from '@/utils/image-options';
+import { findImageModel, IMAGE_MODELS, IMAGE_PROVIDERS, isImageProvider, type ImageProvider, type SiteImageOption } from '@/utils/image-options';
 import { getPersonalImageKey, listPersonalImageProviders } from '@/utils/personal-image-keys';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 
@@ -72,7 +72,11 @@ export async function getSiteImageKey(provider: ImageProvider, override: string)
 }
 
 export async function listSiteImageOptions(preview = false): Promise<SiteImageOption[]> {
-  const entries = await Promise.all(IMAGE_PROVIDERS.map(async provider => ({
+  const configuredDefault = process.env.SITE_IMAGE_DEFAULT_PROVIDER?.trim();
+  const providers = isImageProvider(configuredDefault)
+    ? [configuredDefault, ...IMAGE_PROVIDERS.filter(provider => provider !== configuredDefault)]
+    : IMAGE_PROVIDERS;
+  const entries = await Promise.all(providers.map(async provider => ({
     provider, settings: await getImageSettings(provider).catch(() => null),
   })));
   const needsDefault = !preview && entries.some(({ settings }) => settings?.enabled && !settings.apiKey);

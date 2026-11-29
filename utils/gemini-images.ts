@@ -5,7 +5,9 @@ import { ImageApiError } from '@/utils/image-api-errors';
 
 type ImagePart = { data: string; mimeType: string };
 type GeminiPart = { text: string } | { inlineData: ImagePart };
-type GeminiError = { error?: { status?: string; message?: string; details?: { reason?: string; violations?: { quotaId?: string }[] }[] } };
+type GeminiError = { error?: { status?: string; message?: string; details?: {
+  reason?: string; violations?: { quotaId?: string; quotaValue?: number | string }[];
+}[] } };
 
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const proxy = process.env.GEMINI_HTTP_PROXY ? new ProxyAgent(process.env.GEMINI_HTTP_PROXY) : undefined;
@@ -41,7 +43,11 @@ async function requestGemini<T>(settings: ImageConnection, body?: object): Promi
   if (response.status === 403) throw new ImageApiError('permission');
   if (response.status === 404) throw new ImageApiError('modelUnavailable');
   if (response.status === 429) {
-    const shortWindow = reasons.some(detail => detail.violations?.some(item => /perminute|persecond/i.test(item.quotaId ?? '')));
+    const violations = reasons.flatMap(detail => detail.violations ?? []);
+    const zeroFreeTierQuota = violations.some(item => /free.?tier/i.test(item.quotaId ?? '') &&
+      (item.quotaValue === 0 || item.quotaValue === '0' || /\blimit:\s*0\b/i.test(providerError?.message ?? '')));
+    if (zeroFreeTierQuota) throw new ImageApiError('billing');
+    const shortWindow = violations.some(item => /perminute|persecond/i.test(item.quotaId ?? ''));
     throw new ImageApiError(shortWindow ? 'providerRateLimited' : 'quota');
   }
   if (response.status >= 500) throw new ImageApiError('network');
